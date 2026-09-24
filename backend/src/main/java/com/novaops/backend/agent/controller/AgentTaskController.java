@@ -69,6 +69,12 @@ public class AgentTaskController {
     return ApiResponse.success(taskService.audits(RequestContext.getRequired(), id));
   }
 
+  @GetMapping("/{id}/evidence")
+  @RequirePermission("agent:task")
+  public ApiResponse<Object> evidence(@PathVariable("id") String id) {
+    return ApiResponse.success(taskService.evidence(RequestContext.getRequired(), id));
+  }
+
   @GetMapping("/stats")
   @RequirePermission("agent:task")
   public ApiResponse<Map<String, Object>> stats() {

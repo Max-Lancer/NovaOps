@@ -18,6 +18,7 @@ vi.mock('@/api/agentTask', () => ({
   cancelTaskApi: vi.fn(),
   getTaskApi: vi.fn(),
   getTaskAuditsApi: vi.fn().mockResolvedValue([]),
+  getTaskEvidenceApi: vi.fn().mockResolvedValue([]),
   getTaskStatsApi: vi.fn().mockResolvedValue({
     total: 4,
     byStatus: { DONE: 2, FAILED: 1, RUNNING: 1 },

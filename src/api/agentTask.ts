@@ -49,6 +49,15 @@ export interface AgentTaskAuditDto {
   createdAt: string | null
 }
 
+export interface AgentTaskEvidenceDto {
+  id: string
+  taskId: string
+  seq: number
+  toolName: string
+  observationJson: string
+  confirmed: boolean
+}
+
 export interface AgentTaskStatsDto {
   total: number
   byStatus: Record<string, number>
@@ -72,6 +81,9 @@ export const listTasksApi = () => request.get<AgentTaskDto[]>('/agent/tasks')
 
 export const getTaskAuditsApi = (id: string) =>
   request.get<AgentTaskAuditDto[]>(`/agent/tasks/${id}/audits`)
+
+export const getTaskEvidenceApi = (id: string) =>
+  request.get<AgentTaskEvidenceDto[]>(`/agent/tasks/${id}/evidence`)
 
 export const getTaskStatsApi = () => request.get<AgentTaskStatsDto>('/agent/tasks/stats')
 

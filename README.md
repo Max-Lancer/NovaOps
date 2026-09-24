@@ -140,6 +140,7 @@ mysql -uroot -p novaops < backend/sql/novaops_init.sql
 mysql -uroot -p novaops < backend/sql/refactor_rag_migration.sql
 mysql -uroot -p novaops < backend/sql/add_agent_chat_execution_audit.sql
 mysql -uroot -p novaops < backend/sql/migration_system_observe.sql
+mysql -uroot -p novaops < backend/sql/migration_agent_task_evidence.sql
 ```
 
 **已有数据库在使用「系统详情」（运行概览、运行日志）之前，必须先执行 `backend/sql/migration_system_observe.sql`。** 未执行时，相关接口会因缺少 `system:observe` 权限以及 `sys_module_check`、`sys_access_log` 表而失败。该脚本可重复执行。全新库只导入 `novaops_init.sql` 即可，其中已包含同等表结构（模块检查时间 `checked_at` 为毫秒精度 `datetime(3)`）。Docker 的 MySQL 数据卷若在该功能加入之前已经初始化，`docker compose up` 不会改旧卷，同样需要手工执行这份迁移。撤回用 `backend/sql/rollback_system_observe.sql`。
@@ -232,6 +233,7 @@ Vite 会将 `/api` 代理到 `http://127.0.0.1:8090`。
 - `POST /api/agent/tasks/{id}/stream`（SSE）
 - `POST /api/agent/tasks/{id}/confirm` / `POST /api/agent/tasks/{id}/cancel`
 - `GET /api/agent/tasks` / `GET /api/agent/tasks/{id}`
+- `GET /api/agent/tasks/{id}/evidence`（按任务归属读取完整工具证据）
 - `POST /api/mcp`（MCP Server，默认禁用）
 
 #### 任务型智能体（Agent 工作台）
@@ -242,6 +244,7 @@ Vite 会将 `/api` 代理到 `http://127.0.0.1:8090`。
 - 工具：`ticket.search/detail/assign/transfer/close/comment`、`asset.search`、`kb.search/metadata`，可动态扩展（实现 `AgentToolExecutor` 即自动注册）；远端 MCP 工具桥接后以 `mcp_<server>_<tool>` 出现。
 - 写操作两段式确认：WRITE 工具先返回效果预览（不落库），用户在前端确认后才真正执行；状态机与动作级权限由 Service 层强制。
 - 审计：任务、步骤流水与每一次工具调用（含越权拦截）均落库（`agent_task` / `agent_task_step` / `agent_audit_log`）。
+- 完整证据：成功工具调用的原始 JSON 在展示截断前同步写入 `agent_task_evidence`，任务详情可按归属读取；知识库报告的 `[证据:任务ID:步骤序号#chunkId]` 须命中本任务的真实片段，已确认写操作须引用对应的成功步骤。引用不合格时报告改为保守提示。该校验保证引用身份与归属，不替代语义事实核验。
 - 运行模型：引擎循环护栏（步数/重规划/观察截断/单步超时）见 `app.agent.task.*` 配置。任务会话不跨重启保留，但任务与审计记录已持久化可追溯。
 - 线程池：任务主循环与工具执行使用两个独立池（`nova-agent-*` / `nova-agent-tool-*`），避免任务线程阻塞等工具时双重占坑；工具池满载时快速拒绝并由引擎降级为单步失败重规划，配置见 `app.agent.executor-*` 与 `app.agent.tool-executor-*`。
 - MCP Server：`POST /api/mcp`（JSON-RPC 2.0，协议版本 2025-03-26）。设置 `NOVAOPS_AGENT_MCP_SERVER_TOKEN` 后启用；仅暴露只读工具，外部宿主（如 Claude Desktop、IDE Agent）以 `Authorization: Bearer <token>` 接入。
