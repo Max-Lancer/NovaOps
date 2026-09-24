@@ -12,6 +12,7 @@ import {
 } from '@/api/agentTask'
 import type { AgentTaskDto, AgentTaskStatsDto } from '@/api/agentTask'
 import TaskTimeline from '@/components/agent/TaskTimeline.vue'
+import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
 import type { TaskStepView } from '@/components/agent/TaskTimeline.vue'
 import { parseStepObservation, stepSpanText } from '@/utils/taskStep'
 
@@ -211,6 +212,7 @@ const openHistory = async (id: string) => {
 
 const startNew = () => {
   viewingHistory.value = false
+  taskId.value = ''
   result.value = ''
   errorText.value = ''
   planSteps.value = []
@@ -290,6 +292,7 @@ onBeforeUnmount(() => controller?.abort())
           <div v-if="totalDuration" class="report-meta">总耗时 {{ totalDuration }}</div>
           <Preview editor-id="agent-task-result" :model-value="result" />
         </a-card>
+        <TaskEvidencePanel v-if="taskId" :task-id="taskId" />
       </div>
 
       <div class="console-side">

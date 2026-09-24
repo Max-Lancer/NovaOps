@@ -11,6 +11,7 @@ import com.novaops.backend.agent.task.mapper.AgentTaskMapper;
 import com.novaops.backend.agent.task.model.AgentAuditRecord;
 import com.novaops.backend.agent.task.model.AgentTaskRecord;
 import com.novaops.backend.agent.task.model.AgentTaskStepRecord;
+import com.novaops.backend.agent.task.model.AgentTaskEvidenceRecord;
 import com.novaops.backend.auth.dto.MenuDataResponse;
 import com.novaops.backend.auth.service.AuthService;
 import com.novaops.backend.common.exception.BusinessException;
@@ -48,6 +49,7 @@ public class AgentTaskService {
   private final ObjectMapper objectMapper;
   private final Executor taskExecutor;
   private final Map<String, AgentTaskSession> sessions = new ConcurrentHashMap<>();
+  private final TaskReportCitationValidator citationValidator = new TaskReportCitationValidator();
 
   public AgentTaskService(
       AgentTaskEngine engine,
@@ -93,7 +95,14 @@ public class AgentTaskService {
     try {
       agentSession.future(java.util.concurrent.CompletableFuture.runAsync(() -> {
         try {
-          engine.run(state, event -> {
+          engine.run(state, incoming -> {
+            if ("evidence".equals(incoming.type())) {
+              // 同步落库且不进入 SSE 历史，避免大结果占用会话内存或泄露到事件流。
+              persistEvidence(state.taskId(), incoming);
+              return;
+            }
+            EngineEvent event = "result".equals(incoming.type())
+                ? validatedResult(state.taskId(), incoming) : incoming;
             if ("result".equals(event.type()) || "error".equals(event.type())) {
               agentSession.markTerminal();
             }
@@ -232,6 +241,34 @@ public class AgentTaskService {
     return auditMapper.listAuditsByTask(taskId);
   }
 
+  public List<AgentTaskEvidenceRecord> evidence(CurrentSession session, String taskId) {
+    if (taskMapper.findTask(taskId, session.getUserId()) == null) {
+      throw new BusinessException(404, "任务不存在");
+    }
+    return taskMapper.listEvidence(taskId);
+  }
+
+  private void persistEvidence(String taskId, EngineEvent event) {
+    AgentTaskEvidenceRecord record = new AgentTaskEvidenceRecord();
+    record.setId(String.valueOf(event.payload().get("id")));
+    record.setTaskId(taskId);
+    record.setSeq(event.seq());
+    record.setToolName(String.valueOf(event.payload().get("tool")));
+    record.setObservationJson(String.valueOf(event.payload().get("observation")));
+    record.setConfirmed(Boolean.TRUE.equals(event.payload().get("confirmed")));
+    taskMapper.insertEvidence(record);
+  }
+
+  private EngineEvent validatedResult(String taskId, EngineEvent event) {
+    String summary = String.valueOf(event.payload().get("summary"));
+    if (citationValidator.valid(taskId, summary, taskMapper.listEvidence(taskId))) {
+      return event;
+    }
+    return new EngineEvent("result", event.seq(), event.at(), Map.of(
+        "summary", "任务已结束，但自动报告的证据引用未通过校验。请查看执行过程和原始证据。",
+        "validationPassed", false));
+  }
+
   /** 任务统计（统计卡片）：任务总数/状态分布/平均步数/写操作与确认次数。 */
   public Map<String, Object> stats(CurrentSession session) {
     String userId = session.getUserId();
@@ -322,7 +359,9 @@ public class AgentTaskService {
           taskMapper.updateTaskStatus(taskId, "AWAITING_CONFIRM");
         }
         case "result" -> {
-          taskMapper.insertStep(stepRecord(taskId, event, "summary", "DONE"));
+          String reportStatus = Boolean.FALSE.equals(event.payload().get("validationPassed"))
+              ? "FAILED" : "DONE";
+          taskMapper.insertStep(stepRecord(taskId, event, "summary", reportStatus));
           taskMapper.finishTask(taskId, "DONE",
               String.valueOf(event.payload().get("summary")), null);
         }

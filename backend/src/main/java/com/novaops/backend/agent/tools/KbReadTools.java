@@ -8,7 +8,6 @@ import com.novaops.backend.agent.engine.ToolSchema;
 import com.novaops.backend.kb.dto.KnowledgeBaseMetadataDocument;
 import com.novaops.backend.kb.dto.KnowledgeBaseMetadataSnapshot;
 import com.novaops.backend.kb.dto.RetrievalChunk;
-import com.novaops.backend.common.util.StringUtils;
 import com.novaops.backend.kb.dto.RetrievalResult;
 import com.novaops.backend.kb.service.KbMetadataService;
 import com.novaops.backend.kb.service.KbRetrievalService;
@@ -24,7 +23,6 @@ import org.springframework.stereotype.Component;
  */
 public final class KbReadTools {
 
-  private static final int CHUNK_TEXT_LIMIT = 400;
   private static final int METADATA_DOCUMENT_LIMIT = 50;
 
   private KbReadTools() {
@@ -66,9 +64,11 @@ public final class KbReadTools {
           Map<String, Object> hit = new LinkedHashMap<>();
           hit.put("index", index + 1);
           hit.put("chunkId", chunk.chunkId());
+          hit.put("documentId", chunk.documentId());
           hit.put("documentName", chunk.documentName());
           hit.put("score", chunk.score());
-          hit.put("content", truncate(chunk.content()));
+          // 完整正文交给任务证据层持久化；引擎只截断展示与模型观察。
+          hit.put("content", chunk.content());
           hits.add(hit);
         }
         return ToolResult.ok(Map.of("query", query, "chunks", hits));
@@ -132,13 +132,4 @@ public final class KbReadTools {
     }
   }
 
-  private static String truncate(String text) {
-    if (text == null) {
-      return "";
-    }
-    // 按码点截断，避免 emoji 等代理对被切成乱码
-    return text.length() <= CHUNK_TEXT_LIMIT
-        ? text
-        : StringUtils.truncateByCodePoints(text, CHUNK_TEXT_LIMIT) + "…(片段截断)";
-  }
 }

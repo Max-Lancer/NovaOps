@@ -4,8 +4,9 @@ import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolDescriptor;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
-import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -22,7 +23,9 @@ public class EngineState {
   private final ToolContext ctx;
   private final List<ToolDescriptor> tools;
   private final List<StepOutcome> outcomes = new ArrayList<>();
-  private final Set<Integer> confirmedSeqs = new HashSet<>();
+  // 只确认当前挂起的步骤对象；重规划可复用 seq，不能继承旧确认。
+  private final Set<PlannedStep> confirmedSteps =
+      Collections.newSetFromMap(new IdentityHashMap<>());
   private final Deque<PlannedStep> remaining = new ArrayDeque<>();
 
   private int revisions;
@@ -116,7 +119,7 @@ public class EngineState {
   /** 批准确认：该步获得确认标记并回到队列队首，续跑时以 confirmed=true 执行。 */
   public void confirmApproved() {
     if (pendingStep != null) {
-      confirmedSeqs.add(pendingStep.seq());
+      confirmedSteps.add(pendingStep);
       remaining.addFirst(pendingStep);
     }
     pendingStep = null;
@@ -142,7 +145,7 @@ public class EngineState {
   }
 
   public boolean isConfirmed(PlannedStep step) {
-    return confirmedSeqs.contains(step.seq());
+    return confirmedSteps.contains(step);
   }
 
   /** 确认令牌：UUID 全长去横线（32 位 hex，128 bit 熵），避免令牌可被猜测遍历。 */

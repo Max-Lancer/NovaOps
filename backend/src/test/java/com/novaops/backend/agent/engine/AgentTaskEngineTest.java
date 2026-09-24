@@ -1,6 +1,7 @@
 package com.novaops.backend.agent.engine;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -205,7 +206,7 @@ class AgentTaskEngineTest {
     assertTrue(state.outcomes().get(0).observation().contains("v1"));
     assertEquals(1, gateway.summarizeRequests.size());
     assertEquals(2, gateway.summarizeRequests.get(0).size());
-    assertEquals(List.of("plan", "step", "audit", "step", "audit", "result", "phase"),
+    assertEquals(List.of("plan", "evidence", "step", "audit", "evidence", "step", "audit", "result", "phase"),
         events.stream().map(EngineEvent::type).toList());
   }
 
@@ -302,10 +303,46 @@ class AgentTaskEngineTest {
     AgentTaskEngine engine = new AgentTaskEngine(
         registry, gateway, config(10, 2, 200, 1), Runnable::run, new ObjectMapper());
 
-    run(engine, state);
+    List<EngineEvent> events = run(engine, state);
 
     String observation = state.outcomes().get(0).observation();
     assertEquals(200 + "…(已截断)".length(), observation.length());
+    EngineEvent evidence = events.stream().filter(event -> "evidence".equals(event.type()))
+        .findFirst().orElseThrow();
+    assertTrue(String.valueOf(evidence.payload().get("observation")).contains("x".repeat(5000)));
+  }
+
+  @Test
+  void failedEvidencePersistenceStopsBeforeSummary() {
+    ScriptedGateway gateway = new ScriptedGateway();
+    gateway.plans.add(TaskPlan.of(steps("test.huge")));
+    ToolRegistry registry = registry();
+    AgentTaskEngine engine = new AgentTaskEngine(
+        registry, gateway, config(10, 2, 200, 1), Runnable::run, new ObjectMapper());
+    EngineState state = state(registry, "需要完整证据", Set.of());
+
+    EngineResult result = engine.run(state, event -> {
+      if ("evidence".equals(event.type())) {
+        throw new IllegalStateException("证据落库失败");
+      }
+    });
+
+    assertEquals(EngineResult.Phase.FAILED, result.phase());
+    assertTrue(gateway.summarizeRequests.isEmpty());
+    assertTrue(state.outcomes().isEmpty());
+  }
+
+  @Test
+  void approvalDoesNotCarryToReplannedStepWithSameSequence() {
+    ToolRegistry registry = registry();
+    EngineState state = state(registry, "关闭工单", Set.of());
+    PlannedStep approved = new PlannedStep(1, "test.write", Map.of("id", "A-1"), "原计划");
+    state.beginConfirmation(approved, "confirm-1");
+    state.confirmApproved();
+    PlannedStep replanned = new PlannedStep(1, "test.write", Map.of("id", "A-1"), "原计划");
+
+    assertTrue(state.isConfirmed(approved));
+    assertFalse(state.isConfirmed(replanned));
   }
 
   @Test
