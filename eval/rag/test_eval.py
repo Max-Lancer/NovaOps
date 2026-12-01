@@ -153,6 +153,28 @@ class RagEvaluationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "还存在差异：chat"):
             compare_runs(self.seeds, baseline, variant, seed_hash)
 
+    def test_comparison_rejects_distinct_builds_and_distinct_model_endpoints(self):
+        baseline, variant, seed_hash = self.comparable_runs()
+        for changed_field, message in (("backendBuildSha256", "backendBuildSha256"), ("chat", "chat"),
+                                       ("embedding", "embedding")):
+            changed = deepcopy(variant)
+            for case in changed["cases"]:
+                if not case.get("audit"):
+                    continue
+                settings = case["audit"]["ragSettings"]
+                if changed_field == "backendBuildSha256":
+                    settings[changed_field] = "4" * 64
+                else:
+                    settings[changed_field]["providerEndpointSha256"] = "4" * 64
+            with self.assertRaisesRegex(ValueError, message):
+                compare_runs(self.seeds, baseline, changed, seed_hash)
+
+        for case in variant["cases"]:
+            if case.get("audit"):
+                case["audit"]["ragSettings"]["chat"].pop("providerEndpointSha256")
+        with self.assertRaisesRegex(ValueError, "缺少可核验的后端审计配置"):
+            compare_runs(self.seeds, baseline, variant, seed_hash)
+
     def test_ordered_chunk_fingerprint_ignores_ids_and_rejects_layout_changes(self):
         baseline, variant, seed_hash = self.comparable_runs()
         new_ids = [dict(chunk, id=f"migration_{position}", documentId="migrated")
@@ -368,13 +390,20 @@ class RagEvaluationTest(unittest.TestCase):
                     "effectiveTopK": 3 if case_id == "R01" else 5,
                 },
                 "ragSettings": {
-                    "version": 1,
+                    "version": 2,
+                    "backendBuildSha256": "1" * 64,
                     "retrieval": {
                         "originalQueryFallbackEnabled": self.fallback_enabled, "defaultTopK": 5,
                         "minScore": 0.55, "validationMinScore": 0.5,
                     },
-                    "chat": {"model": "mock-chat", "providerOrigin": "https://provider.invalid", "temperature": 0.2},
-                    "embedding": {"model": "mock-embed", "providerOrigin": "https://provider.invalid"},
+                    "chat": {
+                        "model": "mock-chat", "providerOrigin": "https://provider.invalid",
+                        "providerEndpointSha256": "2" * 64, "temperature": 0.2,
+                    },
+                    "embedding": {
+                        "model": "mock-embed", "providerOrigin": "https://provider.invalid",
+                        "providerEndpointSha256": "3" * 64,
+                    },
                     "qdrantCollection": "novaops_kb", "chunkTokens": 600,
                     "modelMaxAttempts": 2, "sseTimeoutMs": 120000,
                 },

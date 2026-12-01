@@ -131,6 +131,8 @@ class AgentServicePlanSseTest {
         .contains("\"model\":\"qa-chat\"")
         .contains("\"model\":\"qa-embedding\"")
         .contains("\"providerOrigin\":\"https://qa.example.test:8443\"")
+        .containsPattern("\"backendBuildSha256\":\"[0-9a-f]{64}\"")
+        .containsPattern("\"providerEndpointSha256\":\"[0-9a-f]{64}\"")
         .doesNotContain("do-not-serialize", "api-key-fixture");
   }
 
