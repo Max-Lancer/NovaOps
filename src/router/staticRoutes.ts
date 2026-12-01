@@ -5,6 +5,7 @@
 
 
 import type { RouteRecordRaw } from 'vue-router'
+import { AGENT_CHAT, AGENT_CONSOLE, AGENT_TASKS, AGENT_WORKSPACE } from './agentRoutes'
 //路由配置对象的类型
 //框架提供的类型定义，用来约束你的数据结构。
 
@@ -43,10 +44,30 @@ export const staticRoutes: RouteRecordRaw[] = [
         },
       },
       {
-        path: '/agent/chat',
-        name: 'AgentChat',
-        component: () => import('@/views/agent/chat.vue'),
-        meta: { title: '智能问答', permission: 'agent:chat', keepAlive: true },
+        path: AGENT_WORKSPACE,
+        name: 'AgentWorkspace',
+        component: () => import('@/views/agent/workspace.vue'),
+        meta: { title: 'AI 助手', keepAlive: true },
+        children: [
+          {
+            path: AGENT_CHAT,
+            name: 'AgentChat',
+            component: () => import('@/views/agent/chat.vue'),
+            meta: { title: 'AI 问答', permission: 'agent:chat' },
+          },
+          {
+            path: AGENT_CONSOLE,
+            name: 'AgentConsole',
+            component: () => import('@/views/agent/console.vue'),
+            meta: { title: 'Agent 工作台', permission: 'agent:task' },
+          },
+          {
+            path: AGENT_TASKS,
+            name: 'AgentTasks',
+            component: () => import('@/views/agent/tasks.vue'),
+            meta: { title: '任务中心', permission: 'agent:task' },
+          },
+        ],
       },
     ],
   },

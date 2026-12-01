@@ -10,7 +10,7 @@ import { message } from 'ant-design-vue'
 import type { AuthTokenDto } from '@/types/auth'
 import type { ApiResponse } from '@/types/api'
 import type { RequestConfig } from './types'
-import { clearTokens, getAccessToken, getRefreshToken, setTokens } from './token'
+import { getAccessToken, getAuthSessionVersion, getRefreshToken } from './token'
 
 interface PendingRequest {
   resolve: (token: string) => void
@@ -21,8 +21,15 @@ type RequestInternalConfig = InternalAxiosRequestConfig & RequestConfig
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api'
 const controllers = new Map<string, AbortController>()//key:请求id，value:AbortController,核心能力调用abort方法去中断axios请求
-const refreshQueue: PendingRequest[] = []//初始化等待请求数组
-let isRefreshing = false//标记是否有在进行token刷新
+let activeRefresh: { sessionVersion: number; queue: PendingRequest[] } | undefined
+
+const staleSessionError = () => new axios.CanceledError('登录会话已变更')
+const isStaleRequest = (config: RequestConfig) =>
+  config.authSessionVersion !== undefined && config.authSessionVersion !== getAuthSessionVersion()
+const captureSession = (config?: RequestConfig): RequestConfig => ({
+  ...config,
+  authSessionVersion: config?.authSessionVersion ?? getAuthSessionVersion(),
+})
 
 const http: AxiosInstance = axios.create({
   baseURL: API_BASE_URL,
@@ -30,26 +37,27 @@ const http: AxiosInstance = axios.create({
 })
 
 //将新token同步到Pinia状态管理
-const syncStoreTokens = async (accessToken: string, refreshToken: string) => {
+const syncStoreTokens = async (tokens: AuthTokenDto, sessionVersion: number) => {
   const { useAuthStore } = await import('@/store/auth')
   const { pinia } = await import('@/store')
-  const authStore = useAuthStore(pinia)
-  authStore.setTokens(accessToken, refreshToken)
+  if (sessionVersion !== getAuthSessionVersion()) throw staleSessionError()
+  useAuthStore(pinia).setTokens(tokens.accessToken, tokens.refreshToken)
 }
 
 // 清除认证状态，把 store 里存的 token、用户信息等全部清掉。
-const clearAuthState = async () => {
+const expireSession = async (sessionVersion: number) => {
   const { useAuthStore } = await import('@/store/auth')
   const { pinia } = await import('@/store')
-  const authStore = useAuthStore(pinia)
-  authStore.clearAuth()
+  if (sessionVersion !== getAuthSessionVersion()) throw staleSessionError()
+  useAuthStore(pinia).clearAuth()
+  redirectToLogin()
 }
 
 //同时处理成功和失败两种结果：
 // 失败时的调用：flushRefreshQueue(error) — 只传 error，token 用默认值 ''
 // 成功：flushRefreshQueue(null, tokens.accessToken) — 传 null 表示没错误，再传新 token
 //刷新 token 之后，统一处理队列里的等待请求
-const flushRefreshQueue = (error: unknown, token = '') => {
+const flushRefreshQueue = (refreshQueue: PendingRequest[], error: unknown, token = '') => {
   refreshQueue.forEach((request) => {
     if (error) {
       request.reject(error)
@@ -119,22 +127,21 @@ const redirectToLogin = () => {
 }
 
 const handleUnauthorized = async (config: RequestConfig) => {
+  if (isStaleRequest(config)) throw staleSessionError()
+  const sessionVersion = getAuthSessionVersion()
   if (config.skipAuthRefresh || config._retry) {
-    await clearAuthState()//async 函数，里面有 await import(...) 操作。必须等它做完，store 才真正清干净了
-    clearTokens()
-    redirectToLogin()
-    //这个函数是 async 的，async 函数永远返回 Promise
-    //认证失败,把这个错误抛给业务层去处理。
-    return Promise.reject(new Error('Unauthorized'))
+    await expireSession(sessionVersion)
+    throw new Error('Unauthorized')
   }
 
   config._retry = true
 
   //已经有别的请求在刷新 token → 把当前请求的 resolve/reject 存进队列，
   //等那个刷新完成的请求调用 flushRefreshQueue 唤醒，自己不要重复刷新
-  if (isRefreshing) {
+  const currentRefresh = activeRefresh
+  if (currentRefresh?.sessionVersion === sessionVersion) {
     return new Promise((resolve, reject) => {
-      refreshQueue.push({
+      currentRefresh.queue.push({
         resolve: (token) => {
           setAuthorizationHeader(config, token)
           resolve(http(config))
@@ -144,7 +151,8 @@ const handleUnauthorized = async (config: RequestConfig) => {
     })
   }
 
-  isRefreshing = true
+  const refresh = { sessionVersion, queue: [] as PendingRequest[] }
+  activeRefresh = refresh
   try {
     const refreshToken = getRefreshToken()
     if (!refreshToken) {
@@ -156,33 +164,40 @@ const handleUnauthorized = async (config: RequestConfig) => {
       { refreshToken },
       { timeout: 10000 }
     )
+    if (isStaleRequest(config)) throw staleSessionError()
     if (response.data.code !== 0) {
       throw new Error(response.data.message || 'Refresh failed')
     }
     const tokens = response.data.data
-    setTokens(tokens.accessToken, tokens.refreshToken)//localStorage
-    await syncStoreTokens(tokens.accessToken, tokens.refreshToken)
-    flushRefreshQueue(null, tokens.accessToken)//用新token重发排队的请求
+    await syncStoreTokens(tokens, sessionVersion)
+    if (isStaleRequest(config)) throw staleSessionError()
+    flushRefreshQueue(refresh.queue, null, tokens.accessToken)
 
     //触发刷新的请求自己直接用新 token 重发，不能也入队——
     //flushRefreshQueue 刚刚执行完，队列不会再被唤醒，入队会永远挂起
     setAuthorizationHeader(config, tokens.accessToken)
     return http(config)
   } catch (error) {
-    //一旦捕获到error
-    flushRefreshQueue(error)//全部拒绝请求
-    await clearAuthState()
-    clearTokens()
-    redirectToLogin()
+    if (isStaleRequest(config)) {
+      const stale = staleSessionError()
+      flushRefreshQueue(refresh.queue, stale)
+      throw stale
+    }
+    try {
+      await expireSession(sessionVersion)
+    } finally {
+      flushRefreshQueue(refresh.queue, error)
+    }
     throw error
   } finally {
-    isRefreshing = false
+    if (activeRefresh === refresh) activeRefresh = undefined
   }
 }
 
 //请求拦截器
 const onRequest = (config: InternalAxiosRequestConfig) => {
   const requestConfig = config as RequestInternalConfig
+  if (isStaleRequest(requestConfig)) throw staleSessionError()
   const accessToken = getAccessToken()
   if (accessToken) {
     //设置授权头
@@ -206,6 +221,7 @@ const onRequest = (config: InternalAxiosRequestConfig) => {
 const onResponse = async (response: AxiosResponse<ApiResponse<unknown>>) => {
   const config = response.config as RequestConfig
   clearControllerByConfig(config)
+  if (isStaleRequest(config)) throw staleSessionError()
 
   // blob 响应（附件下载）不带 ApiResponse 包装，必须原样返回，不能按 code 解包
   if (config.responseType === 'blob') {
@@ -229,6 +245,7 @@ const onResponse = async (response: AxiosResponse<ApiResponse<unknown>>) => {
 const onResponseError = async (error: AxiosError<ApiResponse<unknown>>) => {
   const config = (error.config || {}) as RequestConfig
   clearControllerByConfig(config)
+  if (isStaleRequest(config)) throw staleSessionError()
 
   if (axios.isCancel(error)) {
     return Promise.reject(error)
@@ -252,19 +269,19 @@ http.interceptors.response.use(onResponse as never, onResponseError as never)
 //把 http（axios 实例）包了一层，对外暴露统一的 request 对象
 const request = {
   get<T>(url: string, config?: RequestConfig) {
-    return http.get<ApiResponse<T>, T>(url, config)
+    return http.get<ApiResponse<T>, T>(url, captureSession(config))
   },
   post<T, D = unknown>(url: string, data?: D, config?: RequestConfig) {
-    return http.post<ApiResponse<T>, T, D>(url, data, config)
+    return http.post<ApiResponse<T>, T, D>(url, data, captureSession(config))
   },
   put<T, D = unknown>(url: string, data?: D, config?: RequestConfig) {
-    return http.put<ApiResponse<T>, T, D>(url, data, config)
+    return http.put<ApiResponse<T>, T, D>(url, data, captureSession(config))
   },
   delete<T>(url: string, config?: RequestConfig) {
-    return http.delete<ApiResponse<T>, T>(url, config)
+    return http.delete<ApiResponse<T>, T>(url, captureSession(config))
   },
   request<T>(config: RequestConfig) {
-    return http.request<ApiResponse<T>, T>(config)
+    return http.request<ApiResponse<T>, T>(captureSession(config))
   },
   cancelRequest(requestId: string) {
     const controller = controllers.get(requestId)

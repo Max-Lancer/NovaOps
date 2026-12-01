@@ -21,6 +21,7 @@ import { usePermissionStore } from '@/store/permission'
 import request from '@/utils/request'
 import type { MenuItemDto } from '@/types/menu'
 import ThemeSettings from '@/components/theme/ThemeSettings.vue'
+import { AGENT_CHAT, AGENT_WORKSPACE, isAgentPath } from '@/router/agentRoutes'
 
 const ChatFloatWidget = defineAsyncComponent(() => import('@/components/chat/ChatFloatWidget.vue'))
 
@@ -48,7 +49,7 @@ const iconMap = {
 
 // 把后端返回的菜单数据转换成 Ant Design 菜单组件需要的格式
 const renderMenuItems = (menus: MenuItemDto[]): MenuItem[] => {
-  return menus.map((menu) => {
+  return menus.filter((menu) => !isAgentPath(menu.path)).map((menu) => {
     // 根据 icon 字符串取出对应图标组件，取不到则用默认图标
     const Icon = iconMap[menu.icon as keyof typeof iconMap] || iconMap.default
     return {
@@ -83,10 +84,20 @@ const getParentPaths = (
 }
 
 // 后端菜单数据转换为 a-menu 需要的格式
-const menuItems = computed(() => renderMenuItems(permissionStore.menus))
+const menuItems = computed(() => {
+  const items = renderMenuItems(permissionStore.menus)
+  if (permissionStore.hasPermission('agent:chat') || permissionStore.hasPermission('agent:task')) {
+    items.push({ key: AGENT_WORKSPACE, icon: () => h(CustomerServiceOutlined), label: 'AI 助手' })
+  }
+  return items
+})
 
 // 详情页/编辑页在菜单中高亮其对应的列表页（详情页本身不在菜单里）
+const workspaceRoute = computed(() => route.matched.find((record) => record.path === AGENT_WORKSPACE))
 const selectedMenuPath = computed(() => {
+  if (workspaceRoute.value) {
+    return AGENT_WORKSPACE
+  }
   if (route.path.startsWith('/ops/ticket/detail')) {
     return '/ops/ticket/list'
   }
@@ -100,6 +111,11 @@ const selectedKeys = computed(() => [selectedMenuPath.value])//就是把字符�
 // Tab 页签相关
 const tabs = computed(() => appStore.tabs)
 const activeTabPath = computed(() => appStore.activeTabPath)
+const pageKey = computed(() => workspaceRoute.value?.name ?? route.name ?? route.path)
+
+const navigateToTab = (path: string) => {
+  void router.push(tabs.value.find((tab) => tab.path === path)?.location ?? path)
+}
 
 // 面包屑：从路由匹配记录中提取标题
 const breadcrumbItems = computed(() => {
@@ -134,7 +150,7 @@ const toggleCollapse = () => {
 // MenuProps标注事件处理函数的参数类型
 //从 MenuProps 这个类型里取出 onOpenChange 这个事件的类型
 const handleMenuClick: MenuProps['onClick'] = ({ key }) => {
-  void router.push(String(key))
+  navigateToTab(String(key))
 }
 
 // 子菜单展开/收起时更新 openKeys
@@ -144,16 +160,17 @@ const handleOpenChange: MenuProps['onOpenChange'] = (keys) => {
 
 // Tab 切换 → 路由跳转
 const handleTabChange: TabsProps['onChange'] = (key) => {
-  void router.push(String(key))
+  navigateToTab(String(key))
 }
 
 // Tab 关闭：从 store 移除，如果关的是当前页则跳转到另一个活跃 Tab
 const handleTabEdit: TabsProps['onEdit'] = (targetKey, action) => {
   if (action === 'remove') {
     const path = String(targetKey)
+    const wasActive = activeTabPath.value === path
     appStore.removeTabByPath(path)
-    if (route.path === path) {
-      void router.push(appStore.activeTabPath)
+    if (wasActive) {
+      navigateToTab(appStore.activeTabPath)
     }
   }
 }
@@ -172,7 +189,7 @@ const handleUserAction = async ({ key }: { key: string }) => {
 }
 
 const openAgentChat = () => {
-  void router.push('/agent/chat')
+  void router.push(AGENT_CHAT)
 }
 </script>
 
@@ -253,7 +270,7 @@ const openAgentChat = () => {
         <section class="page-wrap">
           <RouterView v-slot="{ Component }">
             <keep-alive :include="appStore.cachedTabNames">
-              <component :is="Component" :key="route.name || route.path" />
+              <component :is="Component" :key="pageKey" />
             </keep-alive>
           </RouterView>
         </section>

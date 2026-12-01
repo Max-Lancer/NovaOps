@@ -11,6 +11,7 @@ import com.novaops.backend.agent.task.mapper.AgentAuditMapper;
 import com.novaops.backend.agent.task.mapper.AgentTaskMapper;
 import com.novaops.backend.agent.task.model.AgentTaskRecord;
 import com.novaops.backend.agent.task.model.AgentTaskStepRecord;
+import com.novaops.backend.agent.task.model.AgentTaskEvidenceRecord;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.apache.ibatis.session.SqlSessionFactoryBuilder;
@@ -98,6 +99,34 @@ class AgentTaskMapperTest {
             detail varchar(500),
             created_at timestamp default current_timestamp
           )""");
+      statement.execute("""
+          create table agent_task_evidence (
+            id varchar(100) primary key,
+            task_id varchar(64) not null,
+            seq int not null,
+            tool_name varchar(100) not null,
+            observation_json clob not null,
+            confirmed tinyint not null,
+            created_at timestamp default current_timestamp
+          )""");
+    }
+  }
+
+  @Test
+  void fullEvidenceSurvivesStepObservationTruncation() {
+    try (SqlSession session = factory.openSession(true)) {
+      AgentTaskMapper mapper = session.getMapper(AgentTaskMapper.class);
+      AgentTaskEvidenceRecord record = new AgentTaskEvidenceRecord();
+      record.setId("task-evidence:1");
+      record.setTaskId("task-evidence");
+      record.setSeq(1);
+      record.setToolName("kb.search");
+      record.setObservationJson("{\"content\":\"" + "x".repeat(5000) + "\"}");
+      record.setConfirmed(false);
+      mapper.insertEvidence(record);
+
+      AgentTaskEvidenceRecord stored = mapper.listEvidence("task-evidence").get(0);
+      assertEquals(record.getObservationJson(), stored.getObservationJson());
     }
   }
 
