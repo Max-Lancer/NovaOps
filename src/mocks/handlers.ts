@@ -1,7 +1,8 @@
 import { delay, http, HttpResponse, passthrough } from 'msw'
 import type { AuthTokenDto, LoginRequestDto, LoginResponseDto, UserProfile } from '@/types/auth'
 import type { MenuDataDto } from '@/types/menu'
-import type { ConversationDto } from '@/types/agent'
+import { getMockConversation, listMockConversations, openMockChat } from './agentChatMock'
+import { cancelMockTask, confirmMockTask, createMockTask, getMockTask, getMockTaskStats, listMockTasks, openMockTaskStream } from './agentTaskMock'
 import type {
   AssetActionDto,
   AssetDetailDto,
@@ -123,11 +124,22 @@ const mockMode = (import.meta.env.VITE_ENABLE_MOCK || 'full').toLowerCase()
 const shouldPassthroughTicketBackend = mockMode === 'partial'
 const mockDocuments: KbDocumentDto[] = [{ id:'mock-doc-1',title:'NovaOps 使用手册',fileName:'novaops-guide.md',fileType:'md',fileSize:4096,status:'READY',chunkCount:2,createdBy:'u-admin',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString() }]
 const mockChunks: Record<string,KbChunkDto[]> = { 'mock-doc-1': [{id:'chunk-1',documentId:'mock-doc-1',chunkIndex:0,content:'NovaOps 是企业知识与运维协作平台。',vectorId:'vector-1'},{id:'chunk-2',documentId:'mock-doc-1',chunkIndex:1,content:'知识库文档支持 RAG 检索并附带来源引用。',vectorId:'vector-2'}] }
-const mockConversations: ConversationDto[] = []
 // 分片上传会话（Mock）：记录已接收的分片序号，用于验证续传进度与秒传判定
 const mockUploadSessions = new Map<string,{fileName:string;fileSize:number;contentHash:string;chunks:Set<number>}>()
 const getSession = (request: Request) => {
   return getSessionFromAccessToken(request.headers.get('Authorization'))
+}
+
+const useMockTaskSession = (
+  request: Request,
+  handler: (session: { username: string; canComment: boolean }) => Response | Promise<Response>,
+) => {
+  if (shouldPassthroughTicketBackend) return passthrough()
+  const session = getSession(request)
+  if (!session) return fail(401, 'token 无效')
+  const { permissions } = buildMenuData(session.username)
+  if (!permissions.includes('agent:task')) return fail(403, '无权使用 Agent 工作台')
+  return handler({ username: session.username, canComment: permissions.includes('ticket:comment') })
 }
 
 export const handlers = [
@@ -309,119 +321,82 @@ export const handlers = [
     return setMockUserPassword(String(params.id), payload.password) ? ok(null, '密码已重置') : fail(404, '用户不存在')
   }),
 
-  http.get('/api/agent/conversations', async ({ request }) => {
+  http.get('/api/agent/conversations', ({ request }) => {
     if (shouldPassthroughTicketBackend) return passthrough()
-    if (!getSession(request)) return fail(401, 'token 无效')
-    return ok(mockConversations)
+    const session = getSession(request)
+    if (!session) return fail(401, 'token 无效')
+    if (!buildMenuData(session.username).permissions.includes('agent:chat')) return fail(403, '无权使用 AI 问答')
+    return ok(listMockConversations(session.username))
   }),
-  http.get('/api/agent/conversations/:id', async ({ request, params }) => {
+
+  http.get('/api/agent/conversations/:id', ({ request, params }) => {
     if (shouldPassthroughTicketBackend) return passthrough()
-    if (!getSession(request)) return fail(401, 'token 无效')
-    const conversation = mockConversations.find((item) => item.id === String(params.id))
-    return conversation ? ok({ conversation, messages: [] }) : fail(404, '会话不存在')
+    const session = getSession(request)
+    if (!session) return fail(401, 'token 无效')
+    if (!buildMenuData(session.username).permissions.includes('agent:chat')) return fail(403, '无权使用 AI 问答')
+    const detail = getMockConversation(session.username, String(params.id))
+    return detail ? ok(detail) : fail(404, '会话不存在')
   }),
+
   http.post('/api/agent/chat', async ({ request }) => {
     if (shouldPassthroughTicketBackend) return passthrough()
     const session = getSession(request)
     if (!session) return fail(401, 'token 无效')
-    const payload = await request.json() as { conversationId?: string; content: string }
-    const conversationId = payload.conversationId || `mock-conv-${Date.now()}`
-    if (!payload.conversationId) mockConversations.unshift({ id: conversationId, userId: session.username, title: payload.content.slice(0, 40), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() })
-    const isMetadata = /知识库.*(什么|哪些|有什么|内容|文档|资料|主题|概览|目录)/u.test(payload.content)
-    const isChat = /^(你好|您好|嗨|hi|hello)[!！。?？\s]*$/iu.test(payload.content.trim())
-    const route = isMetadata ? 'METADATA' : isChat ? 'CHAT' : 'RAG'
-    const evidence = route === 'RAG'
-      ? [{ index: 1, documentId: 'mock-doc-1', documentName: 'NovaOps 使用手册', chunkId: 'chunk-2', content: '知识库文档支持 RAG 检索并附带来源引用。', score: .92 }]
-      : []
-    const answer = route === 'METADATA'
-      ? '当前 Mock 知识库包含《NovaOps 使用手册》，可用于了解知识库与 RAG 问答能力。'
-      : route === 'CHAT'
-        ? '你好，我是 Nova AI。你可以问我通用问题，也可以询问知识库中的具体内容。'
-        : 'NovaOps 会检索企业知识库，并仅基于通过校验的真实证据回答。'
-    const planSteps = [
-      ...(route !== 'CHAT' ? [{ action: 'search_kb', label: route === 'METADATA' ? '检索文档元数据' : '检索知识库', query: payload.content, reason: '定位与问题相关的知识库资料', status: 'pending' }] : []),
-      { action: 'answer', label: '生成回答', reason: '依据检索结果组织带引用的回答', status: 'pending' },
-      ...(route === 'RAG' ? [{ action: 'validate', label: '校验引用', reason: '核对引用编号与知识库资料是否一致', status: 'pending' }] : []),
-    ]
-    const frames = [
-      `event: route\ndata: ${JSON.stringify({ conversationId, route, reason: 'Mock 受控路由结果' })}\n\n`,
-      `event: plan\ndata: ${JSON.stringify({ conversationId, steps: planSteps })}\n\n`,
-      ...(route !== 'CHAT' ? [
-        `event: step\ndata: ${JSON.stringify({ conversationId, action: 'search_kb', status: 'running' })}\n\n`,
-        `event: step\ndata: ${JSON.stringify({ conversationId, action: 'search_kb', status: 'done', payload: { count: evidence.length } })}\n\n`,
-      ] : []),
-      `event: step\ndata: ${JSON.stringify({ conversationId, action: 'answer', status: 'running' })}\n\n`,
-      ...[...answer.matchAll(/.{1,12}/gu)].map((match) => `event: delta\ndata: ${JSON.stringify({ conversationId, content: match[0] })}\n\n`),
-      `event: step\ndata: ${JSON.stringify({ conversationId, action: 'answer', status: 'done', payload: { characterCount: answer.length } })}\n\n`,
-      ...(route === 'RAG' ? [
-        `event: step\ndata: ${JSON.stringify({ conversationId, action: 'validate', status: 'running' })}\n\n`,
-        `event: step\ndata: ${JSON.stringify({ conversationId, action: 'validate', status: 'done', payload: { passed: true, reason: 'grounding_and_citation_integrity_passed' } })}\n\n`,
-      ] : []),
-    ]
-    frames.push(`event: citation\ndata: ${JSON.stringify({ conversationId, citations: evidence })}\n\n`)
-    frames.push(`event: evidence\ndata: ${JSON.stringify({ conversationId, evidence })}\n\n`)
-    frames.push(`event: meta\ndata: ${JSON.stringify({ conversationId, retrievalExecuted: route === 'RAG', retrievedCount: evidence.length, validatedCount: evidence.length, validationStatus: route === 'RAG' ? 'PASSED' : 'NOT_APPLICABLE', validationReason: route === 'RAG' ? 'grounding_and_citation_integrity_passed' : 'retrieval_not_required' })}\n\n`)
-    frames.push(`event: done\ndata: ${JSON.stringify({ conversationId })}\n\n`)
-    const encoder = new TextEncoder()
-    const body = new ReadableStream({ start(controller) { frames.forEach((frame) => controller.enqueue(encoder.encode(frame))); controller.close() } })
-    return new HttpResponse(body, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } })
+    if (!buildMenuData(session.username).permissions.includes('agent:chat')) return fail(403, '无权使用 AI 问答')
+    const { conversationId, content } = await request.json() as { conversationId?: string; content?: string }
+    if (!content?.trim()) return fail(400, '请输入问题')
+    return openMockChat(session.username, content, conversationId) ?? fail(404, '会话不存在')
   }),
 
-  http.post('/api/agent/tasks', async ({ request }) => {
-    if (shouldPassthroughTicketBackend) return passthrough()
-    const session = getSession(request)
-    if (!session) return fail(401, 'token 无效')
-    await delay(200)
-    return ok({ taskId: `mock-task-${Date.now()}` })
-  }),
+  http.post('/api/agent/tasks', ({ request }) => useMockTaskSession(request, async ({ username }) => {
+    const { goal } = await request.json() as { goal?: string }
+    if (!goal?.trim()) return fail(400, '请输入任务目标')
+    return ok(createMockTask(username, goal.trim()))
+  })),
 
-  http.post('/api/agent/tasks/:id/stream', async ({ request }) => {
-    if (shouldPassthroughTicketBackend) return passthrough()
-    const session = getSession(request)
-    if (!session) return fail(401, 'token 无效')
-    const answer = '已完成任务：检索到 1 个 pending 工单《VPN 掉线》，知识库命中《VPN 处置手册》。'
-    const planSteps = [
-      { seq: 1, tool: 'ticket.search', title: '检索工单', why: '找到目标工单' },
-      { seq: 2, tool: 'kb.search', title: '知识库检索', why: '查找处置手册' },
-    ]
-    const frames = [
-      `event: plan\ndata: ${JSON.stringify({ steps: planSteps })}\n\n`,
-      `event: step\ndata: ${JSON.stringify({ seq: 1, tool: 'ticket.search', title: '检索工单', status: 'DONE', observation: '{"total":1,"tickets":[{"id":"A-TICKET-0001","title":"VPN 掉线","status":"pending"}]}', args: { status: 'pending' } })}\n\n`,
-      `event: step\ndata: ${JSON.stringify({ seq: 2, tool: 'kb.search', title: '知识库检索', status: 'DONE', observation: '{"chunks":[{"index":1,"documentName":"VPN 处置手册","score":0.88}]}', args: { query: 'vpn' } })}\n\n`,
-      `event: result\ndata: ${JSON.stringify({ summary: answer })}\n\n`,
-    ]
-    const encoder = new TextEncoder()
-    const body = new ReadableStream({ start(controller) { frames.forEach((frame) => controller.enqueue(encoder.encode(frame))); controller.close() } })
-    return new HttpResponse(body, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } })
-  }),
+  http.post('/api/agent/tasks/:id/stream', ({ request, params }) => useMockTaskSession(request, ({ username, canComment }) => {
+    const task = getMockTask(username, String(params.id))
+    if (!task) return fail(404, '任务不存在')
+    return openMockTaskStream(task, canComment) ?? fail(409, '任务已开始，请查看任务详情')
+  })),
 
-  http.post('/api/agent/tasks/:id/confirm', async ({ request }) => {
-    if (shouldPassthroughTicketBackend) return passthrough()
-    const session = getSession(request)
-    if (!session) return fail(401, 'token 无效')
-    return ok({ approved: true })
-  }),
+  http.post('/api/agent/tasks/:id/confirm', ({ request, params }) => useMockTaskSession(request, async ({ username, canComment }) => {
+    const task = getMockTask(username, String(params.id))
+    if (!task) return fail(404, '任务不存在')
+    const { confirmationId, approved } = await request.json() as { confirmationId?: string; approved?: boolean }
+    if (!confirmationId || typeof approved !== 'boolean') return fail(400, '确认信息无效')
+    if (approved && !canComment) return fail(403, '无权添加工单备注')
+    if (!confirmMockTask(task, confirmationId, approved)) return fail(409, '这项确认已处理或失效')
+    return ok({ taskId: task.record.id, approved })
+  })),
 
-  http.post('/api/agent/tasks/:id/cancel', async ({ request }) => {
-    if (shouldPassthroughTicketBackend) return passthrough()
-    const session = getSession(request)
-    if (!session) return fail(401, 'token 无效')
-    return ok(null, '任务已取消')
-  }),
+  http.post('/api/agent/tasks/:id/cancel', ({ request, params }) => useMockTaskSession(request, ({ username }) => {
+    const task = getMockTask(username, String(params.id))
+    if (!task) return fail(404, '任务不存在')
+    cancelMockTask(task)
+    return ok(null, '取消请求已处理')
+  })),
 
-  http.get('/api/agent/tasks', async ({ request }) => {
-    if (shouldPassthroughTicketBackend) return passthrough()
-    const session = getSession(request)
-    if (!session) return fail(401, 'token 无效')
-    return ok([])
-  }),
+  http.get('/api/agent/tasks', ({ request }) => useMockTaskSession(request, ({ username }) => ok(listMockTasks(username)))),
 
-  http.get('/api/agent/tasks/:id', async ({ request, params }) => {
-    if (shouldPassthroughTicketBackend) return passthrough()
-    const session = getSession(request)
-    if (!session) return fail(401, 'token 无效')
-    return ok({ task: { id: String(params.id), goal: '示例任务', status: 'DONE', resultText: null, errorText: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }, steps: [] })
-  }),
+  http.get('/api/agent/tasks/stats', ({ request }) => useMockTaskSession(request, ({ username }) => ok(getMockTaskStats(username)))),
+
+  http.get('/api/agent/tasks/:id', ({ request, params }) => useMockTaskSession(request, ({ username }) => {
+    const task = getMockTask(username, String(params.id))
+    return task
+      ? ok({ task: task.record, steps: task.steps, pendingConfirmation: task.pending })
+      : fail(404, '任务不存在')
+  })),
+
+  http.get('/api/agent/tasks/:id/evidence', ({ request, params }) => useMockTaskSession(request, ({ username }) => {
+    const task = getMockTask(username, String(params.id))
+    return task ? ok(task.evidence) : fail(404, '任务不存在')
+  })),
+
+  http.get('/api/agent/tasks/:id/audits', ({ request, params }) => useMockTaskSession(request, ({ username }) => {
+    const task = getMockTask(username, String(params.id))
+    return task ? ok(task.audits) : fail(404, '任务不存在')
+  })),
 
   http.get('/api/tickets', async ({ request }) => {
     if (shouldPassthroughTicketBackend) {

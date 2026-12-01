@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   cancelTaskApi,
@@ -15,11 +15,19 @@ import TaskTimeline from '@/components/agent/TaskTimeline.vue'
 import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
 import type { TaskStepView } from '@/components/agent/TaskTimeline.vue'
 import { parseStepObservation, stepSpanText } from '@/utils/taskStep'
+import { getAuthSessionVersion } from '@/utils/request/token'
 
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
+const emit = defineEmits<{ pendingConfirmationChange: [pending: boolean] }>()
 
 interface PlanStepView { seq: number; tool: string; title: string; why: string }
 interface ConfirmInfo { confirmationId: string; tool: string; title: string; preview: Record<string, unknown> }
+interface TaskRun {
+  controller: AbortController
+  sessionVersion: number
+  id?: string
+  stopped: boolean
+}
 
 const suggestions = [
   '把 VPN 掉线的工单转派给 Jerry，并附上处理备注',
@@ -34,15 +42,42 @@ const planSteps = ref<PlanStepView[]>([])
 const executed = ref<TaskStepView[]>([])
 const confirmInfo = ref<ConfirmInfo | null>(null)
 const confirmVisible = ref(false)
+const confirmSubmitting = ref(false)
+const active = ref(true)
 const result = ref('')
 const errorText = ref('')
 const recentTasks = ref<AgentTaskDto[]>([])
 const stats = ref<AgentTaskStatsDto | null>(null)
 const viewingHistory = ref(false)
 
-let controller: AbortController | undefined
+let currentRun: TaskRun | undefined
+let historyRequest = 0
+let mounted = true
 
-const canSubmit = computed(() => goal.value.trim().length > 0 && !running.value)
+const canSubmit = computed(() => goal.value.trim().length > 0 && !running.value && !confirmSubmitting.value)
+const confirmationOpen = computed(() => active.value && confirmVisible.value && Boolean(confirmInfo.value))
+watch(() => Boolean(confirmInfo.value), (pending) => emit('pendingConfirmationChange', pending))
+
+const clearConfirmation = () => {
+  confirmInfo.value = null
+  confirmVisible.value = false
+}
+
+const ownsSession = (sessionVersion: number) => mounted && sessionVersion === getAuthSessionVersion()
+const isCurrentRun = (run: TaskRun) =>
+  currentRun === run && ownsSession(run.sessionVersion) && !run.controller.signal.aborted
+
+const cancelStoppedRun = async (run: TaskRun) => {
+  if (!run.id || !ownsSession(run.sessionVersion)) return
+  try {
+    await cancelTaskApi(run.id, run.sessionVersion)
+  } catch { /* 任务可能已经结束 */ }
+  if (!currentRun && ownsSession(run.sessionVersion)) {
+    void refreshRecent()
+    void refreshStats()
+  }
+}
+
 
 const confirmRate = computed(() => {
   if (!stats.value || !stats.value.writeOperations) return '—'
@@ -97,89 +132,127 @@ const handleEvent = (event: string, data: Record<string, unknown>) => {
     confirmVisible.value = true
   }
   if (event === 'result') {
+    clearConfirmation()
     result.value = String(data.summary || '')
     resultAt.value = at
   }
-  if (event === 'error') errorText.value = String(data.message || '任务失败')
+  if (event === 'error') {
+    clearConfirmation()
+    errorText.value = String(data.message || '任务失败')
+  }
 }
 
 const run = async () => {
   const question = goal.value.trim()
-  if (!question || running.value) return
+  if (!canSubmit.value) return
+  const live: TaskRun = {
+    controller: new AbortController(),
+    sessionVersion: getAuthSessionVersion(),
+    stopped: false,
+  }
+  currentRun = live
+  historyRequest++
   running.value = true
   viewingHistory.value = false
+  taskId.value = ''
   result.value = ''
   errorText.value = ''
   planSteps.value = []
   executed.value = []
-  confirmInfo.value = null
+  clearConfirmation()
   planAt.value = undefined
   resultAt.value = undefined
-  controller = new AbortController()
   try {
     const { taskId: id } = await createTaskApi(question)
+    live.id = id
+    if (live.stopped) {
+      await cancelStoppedRun(live)
+      return
+    }
+    if (!isCurrentRun(live)) return
     taskId.value = id
-    await streamTaskEvents(id, handleEvent, controller.signal)
+    await streamTaskEvents(id, (event, data) => {
+      if (isCurrentRun(live)) handleEvent(event, data)
+    }, live.controller.signal)
   } catch (caught) {
-    if ((caught as Error).name !== 'AbortError') {
+    if (isCurrentRun(live) && (caught as Error).name !== 'AbortError') {
       errorText.value = (caught as Error).message || '任务执行失败'
       message.error(errorText.value)
     }
   } finally {
-    running.value = false
-    refreshRecent()
-    refreshStats()
+    if (isCurrentRun(live)) {
+      currentRun = undefined
+      running.value = false
+      void refreshRecent()
+      void refreshStats()
+    }
   }
 }
 
 const onConfirm = async (approved: boolean) => {
-  if (!confirmInfo.value) return
-  const { confirmationId } = confirmInfo.value
+  const pending = confirmInfo.value
+  if (!active.value || !confirmVisible.value || !pending || confirmSubmitting.value) return
+  const id = taskId.value
+  const sessionVersion = getAuthSessionVersion()
+  confirmSubmitting.value = true
   try {
-    await confirmTaskApi(taskId.value, confirmationId, approved)
-    confirmInfo.value = null
-    confirmVisible.value = false
+    await confirmTaskApi(id, pending.confirmationId, approved)
+    if (!ownsSession(sessionVersion)) return
+    if (confirmInfo.value === pending) clearConfirmation()
     // 历史恢复场景没有活动 SSE 流：确认/拒绝后重拉详情刷新时间线
-    if (viewingHistory.value) {
-      await openHistory(taskId.value)
+    if (viewingHistory.value && taskId.value === id) {
+      await openHistory(id)
     }
   } catch (caught) {
-    message.error((caught as Error).message || '确认失败')
+    if (ownsSession(sessionVersion)) message.error((caught as Error).message || '确认失败')
+  } finally {
+    if (ownsSession(sessionVersion)) confirmSubmitting.value = false
   }
 }
 
-const onCancelTask = async () => {
-  controller?.abort()
-  if (taskId.value) {
-    try {
-      await cancelTaskApi(taskId.value)
-    } catch { /* 会话可能已结束，忽略 */ }
-  }
+const onCancelTask = () => {
+  const live = currentRun
+  if (!live) return
+  live.stopped = true
+  currentRun = undefined
   running.value = false
-  confirmInfo.value = null
+  clearConfirmation()
+  live.controller.abort()
+  void cancelStoppedRun(live)
 }
 
 const refreshRecent = async () => {
+  const sessionVersion = getAuthSessionVersion()
   try {
-    recentTasks.value = await listTasksApi()
+    const items = await listTasksApi()
+    if (ownsSession(sessionVersion)) recentTasks.value = items
   } catch { /* 列表失败不打断主流程 */ }
 }
 
 const refreshStats = async () => {
+  const sessionVersion = getAuthSessionVersion()
   try {
-    stats.value = await getTaskStatsApi()
+    const nextStats = await getTaskStatsApi()
+    if (ownsSession(sessionVersion)) stats.value = nextStats
   } catch { /* 统计失败不打断主流程 */ }
 }
 
 const openHistory = async (id: string) => {
+  if (running.value) return
+  const request = ++historyRequest
+  const sessionVersion = getAuthSessionVersion()
+  const isCurrent = () => request === historyRequest && ownsSession(sessionVersion)
   try {
     const detail = await getTaskApi(id)
+    if (!isCurrent()) return
     viewingHistory.value = true
     taskId.value = id
     goal.value = detail.task.goal
     result.value = detail.task.resultText || ''
     errorText.value = detail.task.errorText || ''
     planSteps.value = []
+    planAt.value = undefined
+    resultAt.value = undefined
     executed.value = detail.steps
       .filter((step) => step.kind === 'tool' || step.kind === 'summary')
       .map((step, index) => {
@@ -193,7 +266,7 @@ const openHistory = async (id: string) => {
           at: parsed.at,
         }
       })
-    confirmInfo.value = null
+    clearConfirmation()
     // 挂起确认的确认令牌只在内存会话里：刷新后从 detail 恢复确认弹窗
     const pending = detail.pendingConfirmation
     if (pending) {
@@ -206,11 +279,14 @@ const openHistory = async (id: string) => {
       confirmVisible.value = true
     }
   } catch (caught) {
-    message.error((caught as Error).message || '任务详情加载失败')
+    if (isCurrent()) message.error((caught as Error).message || '任务详情加载失败')
   }
 }
 
 const startNew = () => {
+  if (running.value || confirmSubmitting.value) return
+  historyRequest++
+  clearConfirmation()
   viewingHistory.value = false
   taskId.value = ''
   result.value = ''
@@ -223,8 +299,18 @@ onMounted(() => {
   refreshRecent()
   refreshStats()
 })
-//离开页面时中断进行中的 SSE 流，避免后台任务与状态更新继续打到已卸载组件
-onBeforeUnmount(() => controller?.abort())
+onActivated(() => {
+  if (!active.value) void refreshRecent()
+  active.value = true
+})
+onDeactivated(() => {
+  active.value = false
+})
+onBeforeUnmount(() => {
+  mounted = false
+  currentRun?.controller.abort()
+  currentRun = undefined
+})
 </script>
 
 <template>
@@ -255,6 +341,7 @@ onBeforeUnmount(() => controller?.abort())
               {{ running ? '执行中…' : '启动任务' }}
             </a-button>
             <a-button v-if="running" danger @click="onCancelTask">停止</a-button>
+            <a-button v-if="confirmInfo" @click="confirmVisible = true">查看待确认</a-button>
             <a-button v-if="viewingHistory" @click="startNew">新建任务</a-button>
           </div>
         </a-card>
@@ -300,7 +387,7 @@ onBeforeUnmount(() => controller?.abort())
           <a-empty v-if="!recentTasks.length" description="还没有任务" />
           <a-list v-else :data-source="recentTasks" size="small">
             <template #renderItem="{ item }">
-              <a-list-item class="recent-item" @click="openHistory(item.id)">
+              <a-list-item class="recent-item" @click="!running && !confirmSubmitting && openHistory(item.id)">
                 <div class="recent-goal">{{ item.goal }}</div>
                 <a-tag :color="item.status === 'DONE' ? 'success' : item.status === 'FAILED' ? 'error' : 'processing'">
                   {{ item.status }}
@@ -313,14 +400,16 @@ onBeforeUnmount(() => controller?.abort())
     </div>
 
     <a-modal
-      v-model:open="confirmVisible"
+      :open="confirmationOpen"
       title="需要人工确认"
-      ok-text="确认执行"
-      cancel-text="拒绝"
-      :closable="true"
-      @ok="onConfirm(true)"
-      @cancel="onConfirm(false)"
+      :focus-trigger-after-close="active"
+      @cancel="confirmVisible = false"
     >
+      <template #footer>
+        <a-button :disabled="confirmSubmitting" @click="confirmVisible = false">稍后处理</a-button>
+        <a-button danger :disabled="confirmSubmitting" @click="onConfirm(false)">拒绝</a-button>
+        <a-button type="primary" :loading="confirmSubmitting" @click="onConfirm(true)">确认执行</a-button>
+      </template>
       <p v-if="confirmInfo">智能体请求执行：<strong>{{ confirmInfo.title }}</strong>（{{ confirmInfo.tool }}）</p>
       <pre v-if="confirmInfo" class="preview-json">{{ JSON.stringify(confirmInfo.preview, null, 2) }}</pre>
       <p class="confirm-note">确认后才会真正执行；拒绝后智能体会调整后续动作。</p>

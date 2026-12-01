@@ -1,4 +1,4 @@
-import { getAccessToken } from '@/utils/request/token'
+import { getAccessToken, getAuthSessionVersion } from '@/utils/request/token'
 import type { AgentSseEvent, ChatSseEvent, TaskSseEvent } from '@/types/agent'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api'
@@ -36,6 +36,12 @@ export const streamSse = async <E extends AgentSseEvent = AgentSseEvent>(
   signal: AbortSignal,
   retry = true,
 ): Promise<void> => {
+  signal.throwIfAborted()
+  const sessionVersion = getAuthSessionVersion()
+  const ensureCurrentSession = () => {
+    signal.throwIfAborted()
+    if (sessionVersion !== getAuthSessionVersion()) throw new DOMException('登录会话已变更', 'AbortError')
+  }
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getAccessToken()}` },
@@ -45,9 +51,12 @@ export const streamSse = async <E extends AgentSseEvent = AgentSseEvent>(
 
   //SSE 不走 axios 拦截器，401 时自己刷新一次 token 再重试
   if (response.status === 401 && retry) {
+    ensureCurrentSession()
     const { useAuthStore } = await import('@/store/auth')
     const { pinia } = await import('@/store')
+    ensureCurrentSession()
     await useAuthStore(pinia).refresh()
+    ensureCurrentSession()
     return streamSse(path, body, onEvent, signal, false)
   }
   if (!response.ok || !response.body) {
