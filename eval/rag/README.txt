@@ -51,7 +51,7 @@ python -X utf8 eval/rag/run.py --base-url http://127.0.0.1:8090 --output rag-bas
 
 只有改写后的首轮查询返回空候选、与原问题不同且开关启用时，才使用原问题回查一次。两次检索使用相同的阈值、Top K 和文档范围。回查命中后仍执行相关性筛选、引用完整性和回答依据校验。检索异常保留服务不可用状态。执行审计中的 `retrievalTrace` 记录首查、实际查询和是否回查。
 
-固定文档、模型和其他阈值。先把后端环境变量 `NOVAOPS_AGENT_ORIGINAL_QUERY_FALLBACK` 设置为 `false` 后启动后端并采样，再设为 `true` 重新启动并采样。
+固定文档、模型和其他阈值。两次采样使用同一后端构建。Docker 复用同一后端镜像，本地打包运行复用同一 JAR。先把后端环境变量 `NOVAOPS_AGENT_ORIGINAL_QUERY_FALLBACK` 设置为 `false` 后启动后端并采样，再设为 `true` 重新启动并采样。
 
 ```powershell
 python -X utf8 eval/rag/run.py --output rag-baseline.json
@@ -61,7 +61,7 @@ python -X utf8 eval/rag/run.py --compare rag-baseline.json rag-fallback.json --o
 
 第一条用于关闭回查时采样，第二条用于打开回查时采样。若实例的文档 ID 改了，两条采样命令都应加上相应的 `--document-id`。采样时暂停文档上传、替换、删除和重新索引，并固定 Qdrant 集合配置。工具在每次采样前后通过后端扫描实际 Qdrant 集合，校验整库分块的文档归属、标题、正文和向量。整库指纹忽略重新生成的点 ID 和文档 ID，保留文档分组与重复分块数量。另记录集合配置指纹，覆盖距离度量、HNSW、量化和载荷索引配置。源文档另外校验原文 SHA-256 和有序分块，并核对同一实例中该文档的 SQL 与 Qdrant 分块 ID 及正文。两次运行允许使用不同的文档和分块 ID。
 
-后端将实际启用的回查开关、默认 Top K、向量阈值和重排阈值保存在会话执行审计 `ragSettings`，并记录对话及向量模型、服务来源、相关模型选项、集合、分块配置、重试上限与 SSE 超时。服务来源仅包含协议、主机和端口，审计无密钥、完整地址或 HTTP 头。逐题配对前，校验两侧 RAG 首次检索的 `retrievalTrace.initialQuery`、文档过滤值和实际 `retrievalTrace.effectiveTopK`。逐题行的 `pairStatus` 标明能否配对，`pairStatusCounts` 汇总原因。
+后端将实际启用的回查开关、默认 Top K、向量阈值和重排阈值保存在会话执行审计 `ragSettings`，并记录对话及向量模型、服务来源、相关模型选项、集合、分块配置、重试上限与 SSE 超时。审计记录后端构建 SHA-256。来源字段只包含协议、主机和端口，模型服务的基础路径和 API 路径通过端点 SHA-256 对照。报告不展示密钥、完整地址或 HTTP 头。逐题配对前，校验两侧 RAG 首次检索的 `retrievalTrace.initialQuery`、文档过滤值和实际 `retrievalTrace.effectiveTopK`。逐题行的 `pairStatus` 标明能否配对，`pairStatusCounts` 汇总原因。
 
 对照程序校验两次采样分别关、开回查，并要求其余审计配置、冻结题集、原文、有序分块和采样前后的整库和检索配置指纹一致。缺少可核验的指纹时可用 `--score` 单独评分，A/B 对照需要重采。未运行、服务失败、缺少审计或初始检索输入不一致的题目均不参与增减判定和时延差计算。汇总只计入实验组实际触发回查、对照组首查确认为空且未触发回查的有效配对。未触发回查的可比题仍显示逐题观测，标为 `not_activated`。时延使用服务端生成响应前记录的耗时。若手工标注答案或拒答正确性，可用 `--score REPORT --reviews JSON` 离线汇总，旧的未运行报告也可以评分。
 

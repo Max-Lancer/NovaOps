@@ -2,6 +2,7 @@ package com.novaops.backend.agent.service;
 
 import com.novaops.backend.kb.config.KbProperties;
 import java.net.URI;
+import java.util.Locale;
 import org.springframework.ai.model.openai.autoconfigure.OpenAiChatProperties;
 import org.springframework.ai.model.openai.autoconfigure.OpenAiConnectionProperties;
 import org.springframework.ai.model.openai.autoconfigure.OpenAiEmbeddingProperties;
@@ -23,15 +24,19 @@ public class RagAuditSettings {
       @Value("${app.agent.sse-timeout-ms:120000}") long sseTimeoutMs) {
     var chat = chatProperties.getOptions();
     var embedding = embeddingProperties.getOptions();
+    var chatProvider = provider(chatProperties.getBaseUrl(), connectionProperties.getBaseUrl(),
+        chatProperties.getCompletionsPath());
+    var embeddingProvider = provider(embeddingProperties.getBaseUrl(), connectionProperties.getBaseUrl(),
+        embeddingProperties.getEmbeddingsPath());
     var chatSettings = new ChatSettings(
-        chat.getModel(), providerOrigin(chatProperties.getBaseUrl(), connectionProperties.getBaseUrl()),
+        chat.getModel(), chatProvider.origin(), chatProvider.endpointSha256(),
         chat.getTemperature(), chat.getTopP(), chat.getSeed(), chat.getMaxTokens(),
         chat.getMaxCompletionTokens(), chat.getFrequencyPenalty(), chat.getPresencePenalty());
     var embeddingSettings = new EmbeddingSettings(
-        embedding.getModel(), providerOrigin(embeddingProperties.getBaseUrl(), connectionProperties.getBaseUrl()),
+        embedding.getModel(), embeddingProvider.origin(), embeddingProvider.endpointSha256(),
         embedding.getDimensions(), embedding.getEncodingFormat());
     this.snapshot = new Snapshot(
-        1, pipeline.retrievalSettings(), chatSettings, embeddingSettings,
+        2, RagBuildIdentity.current(), pipeline.retrievalSettings(), chatSettings, embeddingSettings,
         kb.getQdrantCollection(), kb.getChunkTokens(), modelMaxAttempts, sseTimeoutMs);
   }
 
@@ -39,29 +44,38 @@ public class RagAuditSettings {
     return snapshot;
   }
 
-  private static String providerOrigin(String override, String baseUrl) {
+  private static Provider provider(String override, String baseUrl, String apiPath) {
     String url = StringUtils.hasText(override) ? override : baseUrl;
-    if (!StringUtils.hasText(url)) {
-      return null;
+    if (!StringUtils.hasText(url) || !StringUtils.hasText(apiPath)) {
+      return new Provider(null, null);
     }
     try {
       URI uri = URI.create(url);
       if (uri.getHost() == null || uri.getScheme() == null) {
-        return null;
+        return new Provider(null, null);
       }
-      return uri.getScheme() + "://" + uri.getHost() + (uri.getPort() < 0 ? "" : ":" + uri.getPort());
+      String origin = uri.getScheme().toLowerCase(Locale.ROOT) + "://" + uri.getHost().toLowerCase(Locale.ROOT)
+          + (uri.getPort() < 0 ? "" : ":" + uri.getPort());
+      String query = uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery();
+      String endpoint = origin + uri.getRawPath() + query + "\n" + apiPath;
+      return new Provider(origin, RagBuildIdentity.textFingerprint(endpoint));
     } catch (IllegalArgumentException ex) {
-      return null;
+      return new Provider(null, null);
     }
   }
 
+  private record Provider(String origin, String endpointSha256) {}
+
   public record Snapshot(
-      int version, RagPipeline.RetrievalSettings retrieval, ChatSettings chat, EmbeddingSettings embedding,
+      int version, String backendBuildSha256, RagPipeline.RetrievalSettings retrieval,
+      ChatSettings chat, EmbeddingSettings embedding,
       String qdrantCollection, int chunkTokens, int modelMaxAttempts, long sseTimeoutMs) {}
 
   public record ChatSettings(
-      String model, String providerOrigin, Double temperature, Double topP, Integer seed, Integer maxTokens,
+      String model, String providerOrigin, String providerEndpointSha256,
+      Double temperature, Double topP, Integer seed, Integer maxTokens,
       Integer maxCompletionTokens, Double frequencyPenalty, Double presencePenalty) {}
 
-  public record EmbeddingSettings(String model, String providerOrigin, Integer dimensions, String encodingFormat) {}
+  public record EmbeddingSettings(
+      String model, String providerOrigin, String providerEndpointSha256, Integer dimensions, String encodingFormat) {}
 }

@@ -197,7 +197,10 @@ def paired_boolean(baseline, variant):
 def case_settings(sample):
     audit = sample.get("audit")
     settings = audit.get("ragSettings") if isinstance(audit, dict) else None
-    if not isinstance(settings, dict) or type(settings.get("version")) is not int or settings["version"] != 1:
+    if not isinstance(settings, dict) or type(settings.get("version")) is not int or settings["version"] != 2:
+        return None
+    build = settings.get("backendBuildSha256")
+    if not isinstance(build, str) or not fullmatch(r"[0-9a-f]{64}", build):
         return None
     retrieval = settings.get("retrieval")
     if not isinstance(retrieval, dict) or type(retrieval.get("originalQueryFallbackEnabled")) is not bool:
@@ -217,6 +220,9 @@ def case_settings(sample):
         for field in ("model", "providerOrigin"):
             if not isinstance(model.get(field), str) or not model[field].strip():
                 return None
+        endpoint = model.get("providerEndpointSha256")
+        if not isinstance(endpoint, str) or not fullmatch(r"[0-9a-f]{64}", endpoint):
+            return None
     collection = settings.get("qdrantCollection")
     if not isinstance(collection, str) or not collection.strip():
         return None
