@@ -24,8 +24,8 @@ class RagEvaluationTest(unittest.TestCase):
         self.warmup_id = None
         self.fallback_enabled = True
         self.corpus = {
-            "version": 1, "collection": "novaops_kb",
-            "pointCount": len(self.index) + 1, "sha256": "c" * 64,
+            "version": 2, "collection": "novaops_kb",
+            "pointCount": len(self.index) + 1, "sha256": "c" * 64, "searchConfigSha256": "e" * 64,
         }
 
     def test_trace_measurements_have_distinct_denominators(self):
@@ -211,6 +211,20 @@ class RagEvaluationTest(unittest.TestCase):
             snapshot.update(collection="other_kb")
         with self.assertRaisesRegex(ValueError, "缺少采样前后可核验"):
             compare_runs(self.seeds, baseline, wrong_collection, seed_hash)
+
+    def test_comparison_rejects_missing_or_changed_collection_search_configuration(self):
+        baseline, variant, seed_hash = self.comparable_runs()
+        changed = deepcopy(variant)
+        for snapshot in changed["retrievalCorpus"].values():
+            snapshot.update(searchConfigSha256="f" * 64)
+        with self.assertRaisesRegex(ValueError, "集合检索配置指纹不一致"):
+            compare_runs(self.seeds, baseline, changed, seed_hash)
+        changed["retrievalCorpus"]["before"]["searchConfigSha256"] = self.corpus["searchConfigSha256"]
+        with self.assertRaisesRegex(ValueError, "集合检索配置在采样期间发生变化"):
+            compare_runs(self.seeds, baseline, changed, seed_hash)
+        changed["retrievalCorpus"]["after"].pop("searchConfigSha256")
+        with self.assertRaisesRegex(ValueError, "可核验的 Qdrant 集合检索配置指纹"):
+            compare_runs(self.seeds, baseline, changed, seed_hash)
 
     def test_corpus_is_checked_before_and_after_questions(self):
         snapshots = [

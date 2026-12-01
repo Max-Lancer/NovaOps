@@ -1,7 +1,10 @@
 package com.novaops.backend.kb.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.novaops.backend.kb.config.KbProperties;
 import com.novaops.backend.kb.dto.RetrievalChunk;
 import java.nio.charset.StandardCharsets;
@@ -25,7 +28,8 @@ public class QdrantVectorGateway {
   public record VectorPoint(String id, String content, Map<String, Object> payload) {
   }
 
-  public record CorpusFingerprint(int version, String collection, int pointCount, String sha256) {
+  public record CorpusFingerprint(
+      int version, String collection, int pointCount, String sha256, String searchConfigSha256) {
   }
 
   private static final int SCROLL_PAGE_SIZE = 128;
@@ -144,6 +148,7 @@ public class QdrantVectorGateway {
 
   public CorpusFingerprint corpusFingerprint() {
     String collection = properties.getQdrantCollection();
+    String searchConfigSha256 = searchConfigFingerprint(collection);
     Map<String, List<String>> documents = new HashMap<>();
     Set<JsonNode> offsets = new HashSet<>();
     JsonNode offset = null;
@@ -195,7 +200,36 @@ public class QdrantVectorGateway {
         .map(hashes -> sha256(String.join("", hashes.stream().sorted().toList())))
         .sorted()
         .toList();
-    return new CorpusFingerprint(1, collection, pointCount, sha256(String.join("", documentHashes)));
+    return new CorpusFingerprint(2, collection, pointCount, sha256(String.join("", documentHashes)), searchConfigSha256);
+  }
+
+  private String searchConfigFingerprint(String collection) {
+    JsonNode root = client.get()
+        .uri("/collections/{collection}", collection)
+        .retrieve()
+        .body(JsonNode.class);
+    JsonNode details = root == null ? objectMapper.missingNode() : root.path("result");
+    JsonNode config = details.path("config");
+    JsonNode vectors = config.path("params").path("vectors");
+    if (!vectors.path("distance").isTextual() || !vectors.path("size").isIntegralNumber()
+        || !(details.path("payload_schema") instanceof ObjectNode schema)) {
+      throw new IllegalStateException("Qdrant 未返回可核验的集合检索配置");
+    }
+    ObjectNode settings = objectMapper.createObjectNode();
+    settings.set("config", config);
+    ObjectNode indexes = schema.deepCopy();
+    // points 是索引的动态统计值，索引类型与参数才属于配置。
+    indexes.forEach(index -> {
+      if (index instanceof ObjectNode indexSettings) {
+        indexSettings.remove("points");
+      }
+    });
+    settings.set("payload_schema", indexes);
+    try {
+      return sha256(objectMapper.writer().with(JsonNodeFeature.WRITE_PROPERTIES_SORTED).writeValueAsString(settings));
+    } catch (JsonProcessingException ex) {
+      throw new IllegalStateException("无法生成 Qdrant 集合检索配置指纹", ex);
+    }
   }
 
   private static String sha256(String value) {

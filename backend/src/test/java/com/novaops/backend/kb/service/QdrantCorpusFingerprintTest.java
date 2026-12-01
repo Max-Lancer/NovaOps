@@ -3,6 +3,7 @@ package com.novaops.backend.kb.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -23,6 +24,7 @@ class QdrantCorpusFingerprintTest {
   private final ObjectMapper mapper = new ObjectMapper();
   private final RestClient.RequestBodyUriSpec request = mock(RestClient.RequestBodyUriSpec.class, RETURNS_SELF);
   private final RestClient.ResponseSpec response = mock(RestClient.ResponseSpec.class);
+  private final RestClient.ResponseSpec collectionResponse = mock(RestClient.ResponseSpec.class);
   private QdrantVectorGateway gateway;
 
   @BeforeEach
@@ -32,6 +34,10 @@ class QdrantCorpusFingerprintTest {
     when(builder.build()).thenReturn(client);
     when(client.post()).thenReturn(request);
     when(request.retrieve()).thenReturn(response);
+    RestClient.RequestHeadersUriSpec<?> collectionRequest = mock(RestClient.RequestHeadersUriSpec.class, RETURNS_SELF);
+    doReturn(collectionRequest).when(client).get();
+    when(collectionRequest.retrieve()).thenReturn(collectionResponse);
+    when(collectionResponse.body(JsonNode.class)).thenReturn(collectionDetails("Cosine", false));
     gateway = new QdrantVectorGateway(new KbProperties(), null, builder, mapper);
   }
 
@@ -82,6 +88,34 @@ class QdrantCorpusFingerprintTest {
   }
 
   @Test
+  void detectsSearchConfigurationDriftAndIgnoresFieldOrderAndRuntimeStatistics() {
+    when(response.body(JsonNode.class)).thenReturn(page(null, point("point-1", "doc", "Title", "evidence", 0.2)));
+    var baseline = gateway.corpusFingerprint();
+
+    ObjectNode reordered = collectionDetails("Cosine", false);
+    ObjectNode result = (ObjectNode) reordered.path("result");
+    ObjectNode vectors = (ObjectNode) result.path("config").path("params").path("vectors");
+    vectors.remove("size");
+    vectors.put("size", 1);
+    result.put("segments_count", 99);
+    ((ObjectNode) result.path("payload_schema").path("documentName")).put("points", 100);
+    when(collectionResponse.body(JsonNode.class)).thenReturn(reordered);
+    assertThat(gateway.corpusFingerprint()).isEqualTo(baseline);
+
+    when(collectionResponse.body(JsonNode.class)).thenReturn(
+        collectionDetails("Dot", false), collectionDetails("Cosine", true));
+    for (int i = 0; i < 2; i++) {
+      var changed = gateway.corpusFingerprint();
+      assertThat(changed.sha256()).isEqualTo(baseline.sha256());
+      assertThat(changed.searchConfigSha256()).isNotEqualTo(baseline.searchConfigSha256());
+    }
+
+    when(collectionResponse.body(JsonNode.class)).thenReturn(mapper.createObjectNode());
+    assertThatThrownBy(gateway::corpusFingerprint)
+        .isInstanceOf(IllegalStateException.class).hasMessageContaining("集合检索配置");
+  }
+
+  @Test
   void rejectsRepeatedPaginationCursorAndIncompletePoints() {
     ObjectNode point = point("point-1", "doc-1", "Seed", "seed evidence", 0.2);
     when(response.body(JsonNode.class)).thenReturn(page("point-2", point), page("point-2", point));
@@ -92,6 +126,19 @@ class QdrantCorpusFingerprintTest {
     when(response.body(JsonNode.class)).thenReturn(page(null, point));
     assertThatThrownBy(gateway::corpusFingerprint)
         .isInstanceOf(IllegalStateException.class).hasMessageContaining("向量");
+  }
+
+  private ObjectNode collectionDetails(String distance, boolean quantized) {
+    ObjectNode root = mapper.createObjectNode();
+    ObjectNode result = root.putObject("result");
+    ObjectNode config = result.putObject("config");
+    config.putObject("params").putObject("vectors").put("size", 1).put("distance", distance);
+    config.putObject("hnsw_config").put("m", 16);
+    if (quantized) {
+      config.putObject("quantization_config").putObject("scalar").put("type", "int8");
+    }
+    result.putObject("payload_schema").putObject("documentName").put("data_type", "keyword").put("points", 1);
+    return root;
   }
 
   private JsonNode page(String nextOffset, JsonNode... points) {
