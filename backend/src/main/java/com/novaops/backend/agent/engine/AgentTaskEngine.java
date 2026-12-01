@@ -157,6 +157,13 @@ public class AgentTaskEngine {
         }
 
         StepOutcome outcome = toOutcome(state, descriptor, step, result, confirmed);
+        if (result.status() == ToolResult.Status.OK) {
+          // 在展示截断之前同步保存完整工具返回；失败时不能继续生成无证据报告。
+          emit(listener, "evidence", outcome.seq(), Map.of(
+              "id", outcome.evidenceId(),
+              "tool", step.tool(), "observation", toJson(result.payload()),
+              "confirmed", confirmed));
+        }
         state.addOutcome(outcome);
         emit(listener, "step", outcome.seq(), Map.of(
             "seq", outcome.seq(), "tool", outcome.tool(), "title", outcome.title(),
@@ -249,9 +256,11 @@ public class AgentTaskEngine {
     String status = result.status() == ToolResult.Status.FAILED
         ? StepOutcome.FAILED
         : StepOutcome.DONE;
-    return new StepOutcome(
-        state.nextGlobalSeq(), step.tool(), descriptor.title(), status,
-        observation, descriptor.category() == AgentToolCategory.WRITE, confirmed);
+    int seq = state.nextGlobalSeq();
+    String evidenceId = result.status() == ToolResult.Status.OK
+        ? state.taskId() + ":" + seq : null;
+    return new StepOutcome(seq, step.tool(), descriptor.title(), status,
+        observation, descriptor.category() == AgentToolCategory.WRITE, confirmed, evidenceId);
   }
 
   private ToolResult invoke(ToolHandle handle, ToolContext ctx, Map<String, Object> args, boolean confirmed)

@@ -4,17 +4,17 @@ import { useChatStore } from '@/store/chat'
 import { streamSse } from '@/utils/sse'
 import type { AgentPlanStepDto, ChatMessageDto, CitationDto, QueryRoute, ValidationStatus } from '@/types/agent'
 
-// 模块级共享：独立对话页与全局浮窗同时挂载时，"停止"按钮必须能
-// 中断当前真正在跑的那一条流，而不是各自实例里那个已失效的引用
-let sharedController: AbortController | undefined
-
 export const useChat = () => {
   const store = useChatStore()
+  let ownedController: AbortController | undefined
 
   const send = async (content: string) => {
     const question = content.trim()
-    if (!question || store.loading) return
+    if (!question || store.conversationBusy) return
 
+    const controller = new AbortController()
+    ownedController = controller
+    store.streamController = controller
     store.loading = true
     store.lastError = ''
     store.messages.push({ id: `local-user-${Date.now()}`, role: 'user', content: question })
@@ -29,13 +29,13 @@ export const useChat = () => {
       reasoningExpanded: false,
     })
     store.messages.push(assistant)
-    sharedController = new AbortController()
 
     try {
       await streamSse(
         '/agent/chat',
         { conversationId: store.conversationId || undefined, content: question },
         (event, data) => {
+          if (store.streamController !== controller || controller.signal.aborted) return
           if (typeof data.conversationId === 'string') store.conversationId = data.conversationId
           if (event === 'route') {
             assistant.route = data.route as QueryRoute
@@ -70,10 +70,11 @@ export const useChat = () => {
           if (event === 'done') assistant.reasoningExpanded = false
           if (event === 'error') throw new Error(String(data.message || '问答失败'))
         },
-        sharedController.signal,
+        controller.signal,
       )
-      await store.loadConversations()
+      if (store.streamController === controller && !controller.signal.aborted) await store.loadConversations()
     } catch (error) {
+      if (store.streamController !== controller) return
       if ((error as Error).name === 'AbortError') {
         assistant.content = assistant.content || '已停止生成。'
       } else {
@@ -86,12 +87,17 @@ export const useChat = () => {
       )
       assistant.reasoningExpanded = false
     } finally {
-      store.loading = false
-      sharedController = undefined
+      if (store.streamController === controller) {
+        store.loading = false
+        store.streamController = null
+      }
+      if (ownedController === controller) ownedController = undefined
     }
   }
 
-  const stop = () => sharedController?.abort()
-  onBeforeUnmount(stop)
+  const stop = () => store.streamController?.abort()
+  onBeforeUnmount(() => {
+    if (ownedController && store.streamController === ownedController) ownedController.abort()
+  })
   return { store, send, stop }
 }

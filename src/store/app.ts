@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import type { RouteLocationNormalizedLoaded } from 'vue-router'
+import { AGENT_WORKSPACE } from '@/router/agentRoutes'
 //Vue Router 提供的当前路由对象的类型，就是 useRoute() 返回值的类型。
 
 //Tab栏的每项
@@ -9,6 +10,7 @@ export interface TabItem {
   name: string
   closable: boolean
   keepAlive: boolean
+  location?: string
 }
 
 //整个应用布局的状态：
@@ -43,8 +45,9 @@ export const useAppStore = defineStore('app', {
     },
 
     addTabByRoute(route: RouteLocationNormalizedLoaded) {
-      const name = String(route.name || '')
-      const path = route.path
+      const workspace = route.matched.find((record) => record.path === AGENT_WORKSPACE)
+      const name = String(workspace?.name || route.name || '')
+      const path = workspace?.path || route.path
       
       //只要包含一个就终止
       if (!name || !path || ['Login', 'Forbidden', 'NotFound', 'NotFoundPage'].includes(name)) {
@@ -57,12 +60,15 @@ export const useAppStore = defineStore('app', {
       if (!existed) {
         //没有就push一个当前路由对象
         this.tabs.push({
-          title: String(route.meta.title || name),
+          title: String((workspace?.meta ?? route.meta).title || name),
           path,
           name,
           closable: path !== '/home',
-          keepAlive: Boolean(route.meta.keepAlive),
+          keepAlive: Boolean((workspace?.meta ?? route.meta).keepAlive),
+          location: workspace ? route.fullPath : undefined,
         })
+      } else if (workspace) {
+        existed.location = route.fullPath
       }
 
       //标记当前path高亮

@@ -40,6 +40,7 @@ import com.novaops.backend.agent.task.mapper.AgentTaskMapper;
 import com.novaops.backend.agent.task.model.AgentAuditRecord;
 import com.novaops.backend.agent.task.model.AgentTaskRecord;
 import com.novaops.backend.agent.task.model.AgentTaskStepRecord;
+import com.novaops.backend.agent.task.model.AgentTaskEvidenceRecord;
 import com.novaops.backend.auth.dto.MenuDataResponse;
 import com.novaops.backend.auth.service.AuthService;
 import com.novaops.backend.common.exception.BusinessException;
@@ -105,6 +106,41 @@ class AgentTaskServiceTest {
     assertEquals(1, history.size());
     assertEquals("error", history.get(0).type());
     assertEquals("任务执行异常，请重新发起", history.get(0).payload().get("message"));
+  }
+
+  @Test
+  void persistsFullEvidenceAndRejectsUnboundReportCitation() {
+    ArgumentCaptor<AgentTaskEvidenceRecord> saved = ArgumentCaptor.forClass(AgentTaskEvidenceRecord.class);
+    java.util.concurrent.atomic.AtomicReference<AgentTaskEvidenceRecord> stored =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    doAnswer(invocation -> {
+      stored.set(invocation.getArgument(0));
+      return null;
+    }).when(taskMapper).insertEvidence(any(AgentTaskEvidenceRecord.class));
+    when(taskMapper.listEvidence(anyString())).thenAnswer(invocation -> List.of(stored.get()));
+    doAnswer(invocation -> {
+      EngineState state = invocation.getArgument(0);
+      EngineListener listener = invocation.getArgument(1);
+      listener.onEvent(EngineEvent.of("evidence", 1, Map.of(
+          "id", state.taskId() + ":1", "tool", "kb.search",
+          "observation", "{\"chunks\":[{\"chunkId\":\"chunk-A\",\"content\":\"" + "x".repeat(5000) + "\"}]}",
+          "confirmed", false)));
+      listener.onEvent(EngineEvent.of("result", 0, Map.of("summary", "错误引用[证据:other:1#chunk-A]")));
+      return null;
+    }).when(engine).run(any(EngineState.class), any(EngineListener.class));
+
+    String taskId = (String) service.create(session, "核对 VPN 手册").get("taskId");
+
+    verify(taskMapper).insertEvidence(saved.capture());
+    assertEquals(taskId + ":1", saved.getValue().getId());
+    assertTrue(saved.getValue().getObservationJson().contains("x".repeat(5000)));
+    verify(taskMapper).finishTask(eq(taskId), eq("DONE"),
+        eq("任务已结束，但自动报告的证据引用未通过校验。请查看执行过程和原始证据。"), isNull());
+    ArgumentCaptor<AgentTaskStepRecord> reportStep = ArgumentCaptor.forClass(AgentTaskStepRecord.class);
+    verify(taskMapper).insertStep(reportStep.capture());
+    assertEquals("FAILED", reportStep.getValue().getStatus());
+    assertEquals(1, service.sessionIfPresent(taskId).historySnapshot().size(),
+        "完整证据不应进入 SSE 历史");
   }
 
   @Test

@@ -2,6 +2,7 @@ package com.novaops.backend.agent.task.mapper;
 
 import com.novaops.backend.agent.task.model.AgentTaskRecord;
 import com.novaops.backend.agent.task.model.AgentTaskStepRecord;
+import com.novaops.backend.agent.task.model.AgentTaskEvidenceRecord;
 import java.util.List;
 import org.apache.ibatis.annotations.Param;
 
@@ -24,6 +25,8 @@ public interface AgentTaskMapper {
   List<AgentTaskRecord> listTasks(@Param("userId") String userId, @Param("limit") int limit);
 
   void insertStep(AgentTaskStepRecord record);
+  void insertEvidence(AgentTaskEvidenceRecord record);
+  List<AgentTaskEvidenceRecord> listEvidence(@Param("taskId") String taskId);
 
   List<AgentTaskStepRecord> listSteps(@Param("taskId") String taskId);
 

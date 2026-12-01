@@ -5,5 +5,6 @@ export interface RequestConfig extends AxiosRequestConfig {
   requestId?: string
   skipErrorToast?: boolean
   skipAuthRefresh?: boolean
+  authSessionVersion?: number
   _retry?: boolean
 }

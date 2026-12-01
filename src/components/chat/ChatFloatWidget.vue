@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { message } from 'ant-design-vue'
 import dayjs from 'dayjs'
 import {
   CloseOutlined,
@@ -13,6 +14,7 @@ import {
 } from '@ant-design/icons-vue'
 import { useChatStore } from '@/store/chat'
 import { usePermissionStore } from '@/store/permission'
+import { AGENT_CHAT, AGENT_WORKSPACE } from '@/router/agentRoutes'
 
 const ChatCore = defineAsyncComponent(() => import('@/components/agent/ChatCore.vue'))
 
@@ -25,8 +27,7 @@ const visible = ref(false)
 const showHistory = ref(false)
 const historyLoading = ref(false)
 
-// 当处于独立的 /agent/chat 完整页面时，隐藏浮窗和悬浮按钮
-const isAgentChatPage = computed(() => route.path.startsWith('/agent/chat'))
+const isAgentPage = computed(() => route.matched.some((record) => record.path === AGENT_WORKSPACE))
 const hasPermission = computed(() => permissionStore.hasPermission('agent:chat'))
 
 // 格式化历史会话时间
@@ -80,30 +81,29 @@ const selectConversation = async (id: string) => {
     return
   }
   try {
-    await chatStore.openConversation(id)
-  } finally {
-    showHistory.value = false
+    if (await chatStore.openConversation(id)) showHistory.value = false
+  } catch (error) {
+    message.error((error as Error).message || '对话记录加载失败')
   }
 }
 
 // 新建对话
 const handleNewChat = () => {
-  chatStore.newConversation()
-  showHistory.value = false
+  if (chatStore.newConversation()) showHistory.value = false
 }
 
 // 展开至全屏完整问答页
 const handleExpandFull = () => {
   visible.value = false
   showHistory.value = false
-  void router.push('/agent/chat')
+  void router.push(AGENT_CHAT)
 }
 
 // 路由切换时如进入独立问答页则自动收起
 watch(
-  () => route.path,
-  (newPath) => {
-    if (newPath.startsWith('/agent/chat')) {
+  isAgentPage,
+  (inAgentWorkspace) => {
+    if (inAgentWorkspace) {
       visible.value = false
       showHistory.value = false
     }
@@ -112,7 +112,7 @@ watch(
 </script>
 
 <template>
-  <div v-if="hasPermission && !isAgentChatPage" class="chat-float-container">
+  <div v-if="hasPermission && !isAgentPage" class="chat-float-container">
     <!-- 对话小浮窗面板 -->
     <Transition name="widget-fade-scale">
       <section v-if="visible" class="chat-widget-panel" aria-label="NovaOps AI 悬浮助手">
@@ -124,7 +124,6 @@ watch(
             </span>
             <div class="widget-title-wrap">
               <div class="widget-title">Nova AI 助手</div>
-              <div class="widget-status"><i class="status-dot"></i> 在线服务中</div>
             </div>
           </div>
           <div class="header-actions">
@@ -140,7 +139,7 @@ watch(
               </button>
             </a-tooltip>
             <a-tooltip title="新建对话">
-              <button type="button" class="action-btn" aria-label="新建对话" @click="handleNewChat">
+              <button type="button" class="action-btn" aria-label="新建对话" :disabled="chatStore.conversationBusy" @click="handleNewChat">
                 <PlusOutlined />
               </button>
             </a-tooltip>
@@ -170,7 +169,7 @@ watch(
                   <span>历史会话</span>
                   <span class="drawer-count">({{ chatStore.conversations.length }})</span>
                 </div>
-                <button type="button" class="drawer-new-btn" @click="handleNewChat">
+                <button type="button" class="drawer-new-btn" :disabled="chatStore.conversationBusy" @click="handleNewChat">
                   <PlusOutlined />
                   <span>新对话</span>
                 </button>
@@ -178,7 +177,7 @@ watch(
 
               <!-- 历史列表 -->
               <div class="drawer-list-wrap">
-                <a-spin :spinning="historyLoading">
+                <a-spin :spinning="historyLoading || chatStore.openingConversation">
                   <ul v-if="chatStore.conversations.length" class="history-list">
                     <li
                       v-for="item in chatStore.conversations"
@@ -202,7 +201,7 @@ watch(
                       <MessageOutlined />
                     </div>
                     <p>暂无历史对话</p>
-                    <button type="button" class="empty-action-btn" @click="handleNewChat">
+                    <button type="button" class="empty-action-btn" :disabled="chatStore.conversationBusy" @click="handleNewChat">
                       开启新对话
                     </button>
                   </div>
@@ -390,22 +389,6 @@ watch(
   font-weight: 600;
   color: var(--nova-text);
   line-height: 1.2;
-}
-
-.widget-status {
-  font-size: 11px;
-  color: var(--nova-text-secondary);
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #22c55e;
-  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.2);
 }
 
 .header-actions {

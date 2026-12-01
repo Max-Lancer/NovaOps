@@ -168,7 +168,7 @@ class BuiltinReadToolsTest {
     assertEquals(ToolResult.Status.OK, result.status());
     String payload = result.payload().toString();
     assertTrue(payload.contains("chunk-1"));
-    assertTrue(payload.contains("…(片段截断)"));
+    assertTrue(payload.contains("c".repeat(500)));
   }
 
   @Test

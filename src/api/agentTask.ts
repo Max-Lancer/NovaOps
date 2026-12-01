@@ -49,6 +49,15 @@ export interface AgentTaskAuditDto {
   createdAt: string | null
 }
 
+export interface AgentTaskEvidenceDto {
+  id: string
+  taskId: string
+  seq: number
+  toolName: string
+  observationJson: string
+  confirmed: boolean
+}
+
 export interface AgentTaskStatsDto {
   total: number
   byStatus: Record<string, number>
@@ -63,7 +72,8 @@ export const createTaskApi = (goal: string) => request.post<{ taskId: string }>(
 export const confirmTaskApi = (id: string, confirmationId: string, approved: boolean) =>
   request.post<{ taskId: string; approved: boolean }>(`/agent/tasks/${id}/confirm`, { confirmationId, approved })
 
-export const cancelTaskApi = (id: string) => request.post<null>(`/agent/tasks/${id}/cancel`)
+export const cancelTaskApi = (id: string, authSessionVersion?: number) =>
+  request.post<null>(`/agent/tasks/${id}/cancel`, undefined, { authSessionVersion })
 
 export const getTaskApi = (id: string) =>
   request.get<{ task: AgentTaskDto; steps: AgentTaskStepDto[]; pendingConfirmation?: AgentTaskPendingConfirmation | null }>(`/agent/tasks/${id}`)
@@ -72,6 +82,9 @@ export const listTasksApi = () => request.get<AgentTaskDto[]>('/agent/tasks')
 
 export const getTaskAuditsApi = (id: string) =>
   request.get<AgentTaskAuditDto[]>(`/agent/tasks/${id}/audits`)
+
+export const getTaskEvidenceApi = (id: string) =>
+  request.get<AgentTaskEvidenceDto[]>(`/agent/tasks/${id}/evidence`)
 
 export const getTaskStatsApi = () => request.get<AgentTaskStatsDto>('/agent/tasks/stats')
 
