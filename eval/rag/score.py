@@ -269,7 +269,7 @@ def verified_corpus(report, config, run_name):
         if (
             not isinstance(snapshot, dict)
             or type(snapshot.get("version")) is not int
-            or snapshot["version"] != 1
+            or snapshot["version"] != 2
             or snapshot.get("collection") != config["settings"]["qdrantCollection"]
             or type(snapshot.get("pointCount")) is not int
             or snapshot["pointCount"] < 1
@@ -277,6 +277,11 @@ def verified_corpus(report, config, run_name):
             or not fullmatch(r"[0-9a-f]{64}", snapshot["sha256"])
         ):
             raise ValueError(f"{run_name} 报告缺少采样前后可核验的 Qdrant 完整语料指纹。")
+        config_hash = snapshot.get("searchConfigSha256")
+        if not isinstance(config_hash, str) or not fullmatch(r"[0-9a-f]{64}", config_hash):
+            raise ValueError(f"{run_name} 报告缺少采样前后可核验的 Qdrant 集合检索配置指纹。")
+    if before["searchConfigSha256"] != after["searchConfigSha256"]:
+        raise ValueError(f"{run_name} 报告的 Qdrant 集合检索配置在采样期间发生变化。")
     if before != after:
         raise ValueError(f"{run_name} 报告的 Qdrant 完整语料在采样期间发生变化。")
     return before
@@ -311,6 +316,8 @@ def compare_runs(seeds, baseline, variant, seed_hash):
     baseline_config, variant_config = comparison_settings(baseline, variant)
     baseline_corpus = verified_corpus(baseline, baseline_config, "baseline")
     variant_corpus = verified_corpus(variant, variant_config, "variant")
+    if baseline_corpus["searchConfigSha256"] != variant_corpus["searchConfigSha256"]:
+        raise ValueError("两次采样的 Qdrant 集合检索配置指纹不一致。")
     if baseline_corpus != variant_corpus:
         raise ValueError("两次采样的 Qdrant 完整语料指纹不一致。")
     baseline_verified = set(baseline_config["verifiedCaseIds"])
