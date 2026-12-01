@@ -22,6 +22,7 @@ public class EngineState {
   private final String goal;
   private final ToolContext ctx;
   private final List<ToolDescriptor> tools;
+  private final TicketDiagnosis diagnosis;
   private final List<StepOutcome> outcomes = new ArrayList<>();
   // 只确认当前挂起的步骤对象；重规划可复用 seq，不能继承旧确认。
   private final Set<PlannedStep> confirmedSteps =
@@ -35,7 +36,14 @@ public class EngineState {
   private boolean planMade;
   private boolean denialPending;
 
+  private boolean diagnosisNotePlanned;
+
   public EngineState(String taskId, String goal, ToolContext ctx, List<ToolDescriptor> tools) {
+    this(taskId, goal, ctx, tools, null);
+  }
+
+  public EngineState(String taskId, String goal, ToolContext ctx, List<ToolDescriptor> tools, TicketDiagnosis diagnosis) {
+    this.diagnosis = diagnosis;
     this.taskId = taskId;
     this.goal = goal;
     this.ctx = ctx;
@@ -56,6 +64,16 @@ public class EngineState {
 
   public List<ToolDescriptor> tools() {
     return tools;
+  }
+
+  public TicketDiagnosis diagnosis() {
+    return diagnosis;
+  }
+
+  public boolean claimDiagnosisNotePlanning() {
+    if (diagnosis == null || diagnosisNotePlanned) return false;
+    diagnosisNotePlanned = true;
+    return true;
   }
 
   public List<StepOutcome> outcomes() {

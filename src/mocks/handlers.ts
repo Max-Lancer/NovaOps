@@ -134,14 +134,14 @@ const getSession = (request: Request) => {
 
 const useMockTaskSession = (
   request: Request,
-  handler: (session: { username: string; canComment: boolean }) => Response | Promise<Response>,
+  handler: (session: { username: string; canComment: boolean; permissions: string[] }) => Response | Promise<Response>,
 ) => {
   if (shouldPassthroughTicketBackend) return passthrough()
   const session = getSession(request)
   if (!session) return fail(401, 'token 无效')
   const { permissions } = buildMenuData(session.username)
   if (!permissions.includes('agent:task')) return fail(403, '无权使用 Agent 工作台')
-  return handler({ username: session.username, canComment: permissions.includes('ticket:comment') })
+  return handler({ username: session.username, canComment: permissions.includes('ticket:comment'), permissions })
 }
 
 export const handlers = [
@@ -356,10 +356,19 @@ export const handlers = [
     return ok(createMockTask(username, goal.trim()))
   })),
 
-  http.post('/api/agent/tasks/:id/stream', ({ request, params }) => useMockTaskSession(request, ({ username, canComment }) => {
+  http.post('/api/agent/tasks/diagnosis', ({ request }) => useMockTaskSession(request, async ({ username, permissions }) => {
+    if (!permissions.includes('ticket:view')) return fail(403, '无权读取工单进行诊断')
+    const body = await request.json() as { ticketId?: string }
+    if (typeof body.ticketId !== 'string' || !body.ticketId.trim()) return fail(400, '缺少工单编号')
+    const ticket = getTicketDetail(body.ticketId.trim())
+    if (!ticket) return fail(404, '工单不存在')
+    return ok(createMockTask(username, '诊断工单 ' + ticket.id, ticket.id))
+  })),
+
+  http.post('/api/agent/tasks/:id/stream', ({ request, params }) => useMockTaskSession(request, ({ username, canComment, permissions }) => {
     const task = getMockTask(username, String(params.id))
     if (!task) return fail(404, '任务不存在')
-    return openMockTaskStream(task, canComment) ?? fail(409, '任务已开始，请查看任务详情')
+    return openMockTaskStream(task, canComment, permissions) ?? fail(409, '任务已开始，请查看任务详情')
   })),
 
   http.post('/api/agent/tasks/:id/confirm', ({ request, params }) => useMockTaskSession(request, async ({ username, canComment }) => {

@@ -93,7 +93,8 @@ public class AgentTaskEngine {
       }
 
       if (!state.isPlanMade()) {
-        TaskPlan plan = planWithRetry(state, listener);
+        TaskPlan plan = state.diagnosis() == null
+            ? planWithRetry(state, listener) : TaskPlan.of(state.diagnosis().reads());
         state.markPlanMade();
         if (plan.abort()) {
           return fail(state, listener, plan.note() == null ? "模型判断目标无法达成" : plan.note());
@@ -106,7 +107,7 @@ public class AgentTaskEngine {
                 .toList()));
       }
 
-      while (state.hasRemainingSteps()) {
+      while (state.hasRemainingSteps() || appendDiagnosisNote(state, listener)) {
         if (state.executedCount() >= config.maxSteps()) {
           return fail(state, listener,
               "已达最大步数上限（" + config.maxSteps() + "），任务终止。" + progressDigest(state));
@@ -191,6 +192,38 @@ public class AgentTaskEngine {
     }
   }
 
+  private boolean appendDiagnosisNote(EngineState state, EngineListener listener) {
+    if (!state.claimDiagnosisNotePlanning() || state.executedCount() >= config.maxSteps()) return false;
+    var comment = state.tools().stream().filter(tool -> "ticket.comment".equals(tool.name())).toList();
+    boolean readTicket = state.outcomes().stream()
+        .anyMatch(step -> "ticket.detail".equals(step.tool()) && step.evidenceId() != null);
+    if (comment.isEmpty() || !readTicket) return false;
+
+    TaskPlan proposal;
+    try {
+      proposal = gateway.proposeTicketNote(state.goal(),
+          comment, state.outcomes());
+    } catch (RuntimeException ex) {
+      return false;
+    }
+    if (proposal == null || proposal.abort() || proposal.steps() == null) return false;
+    var note = proposal.steps().stream()
+        .filter(step -> "ticket.comment".equals(step.tool()) && step.args() != null
+            && state.diagnosis().ticketId().equals(step.args().get("ticketId"))
+            && step.args().get("content") instanceof String content && !content.isBlank())
+        .findFirst();
+    if (note.isEmpty()) return false;
+    var step = note.get();
+    int seq = state.executedCount() + 1;
+    var fixed = new PlannedStep(seq, "ticket.comment",
+        Map.of("ticketId", state.diagnosis().ticketId(), "content", step.args().get("content")),
+        "预览处置备注，等待人工确认");
+    state.replaceRemaining(List.of(fixed));
+    emit(listener, "plan", 0, Map.of("steps", List.of(Map.of(
+        "seq", seq, "tool", fixed.tool(), "title", toolTitle(fixed.tool()), "why", fixed.why()))));
+    return true;
+  }
+
   private TaskPlan planWithRetry(EngineState state, EngineListener listener) throws Exception {
     Exception last = null;
     for (int attempt = 0; attempt <= config.planRetries(); attempt++) {
@@ -205,7 +238,7 @@ public class AgentTaskEngine {
 
   private ReplanOutcome tryReplan(EngineState state, EngineListener listener, String reason)
       throws Exception {
-    if (state.revisions() >= config.maxRevisions()) {
+    if (state.diagnosis() != null || state.revisions() >= config.maxRevisions()) {
       return ReplanOutcome.EXHAUSTED;
     }
     TaskPlan newPlan = gateway.replan(state.goal(), state.tools(), state.outcomes());

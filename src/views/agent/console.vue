@@ -7,6 +7,7 @@ import {
   cancelTaskApi,
   confirmTaskApi,
   createTaskApi,
+  createTicketDiagnosisApi,
   getTaskApi,
   getTaskStatsApi,
   listTasksApi,
@@ -60,6 +61,9 @@ let historyTimer: ReturnType<typeof setTimeout> | undefined
 const linkedTask = computed(() =>
   route.path === AGENT_CONSOLE && typeof route.query.taskId === 'string' ? route.query.taskId : '',
 )
+const diagnosisTicketId = computed(() =>
+  route.path === AGENT_CONSOLE && typeof route.query.ticketId === 'string' ? route.query.ticketId : '',
+)
 const stopHistoryPolling = () => clearTimeout(historyTimer)
 
 const selectHistory = (id: string) => {
@@ -72,7 +76,9 @@ const rememberTask = (id?: string) => {
 }
 let mounted = true
 
-const canSubmit = computed(() => goal.value.trim().length > 0 && !running.value && !confirmSubmitting.value)
+const canSubmit = computed(() =>
+  Boolean(diagnosisTicketId.value || goal.value.trim()) && !running.value && !confirmSubmitting.value,
+)
 const confirmationOpen = computed(() => active.value && confirmVisible.value && Boolean(confirmInfo.value))
 watch(() => Boolean(confirmInfo.value), (pending) => emit('pendingConfirmationChange', pending))
 
@@ -162,6 +168,7 @@ const handleEvent = (event: string, data: Record<string, unknown>) => {
 
 const run = async () => {
   const question = goal.value.trim()
+  const diagnosisId = diagnosisTicketId.value
   if (!canSubmit.value) return
   const live: TaskRun = {
     controller: new AbortController(),
@@ -184,7 +191,7 @@ const run = async () => {
   try {
     await rememberTask()
     if (!isCurrentRun(live)) return
-    const { taskId: id } = await createTaskApi(question)
+    const { taskId: id } = await (diagnosisId ? createTicketDiagnosisApi(diagnosisId) : createTaskApi(question))
     live.id = id
     if (live.stopped) {
       await cancelStoppedRun(live)
@@ -387,7 +394,15 @@ onBeforeUnmount(() => {
       <div class="console-main">
         <a-card class="console-card" :bordered="false">
           <template #title>任务目标</template>
+          <div v-if="diagnosisTicketId">
+            <a-tag color="blue">工单辅助诊断</a-tag>
+            <RouterLink :to="'/ops/ticket/detail/' + encodeURIComponent(diagnosisTicketId)">
+              {{ diagnosisTicketId }}
+            </RouterLink>
+            <p>读取当前工单、关联资产和相关资料。处置备注由你确认后写入。</p>
+          </div>
           <a-textarea
+            v-else
             v-model:value="goal"
             :rows="3"
             :maxlength="2000"
@@ -406,7 +421,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="actions">
             <a-button type="primary" :loading="running" :disabled="!canSubmit" @click="run">
-              {{ running ? '执行中…' : '启动任务' }}
+              {{ running ? '执行中…' : diagnosisTicketId ? '开始诊断' : '启动任务' }}
             </a-button>
             <a-button v-if="running" danger @click="onCancelTask">停止</a-button>
             <a-button v-if="confirmInfo" @click="confirmVisible = true">查看待确认</a-button>

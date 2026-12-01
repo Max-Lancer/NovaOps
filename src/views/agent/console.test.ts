@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { cancelTaskApi, createTaskApi, getTaskApi, listTasksApi, streamTaskEvents } from '@/api/agentTask'
+import { cancelTaskApi, createTaskApi, createTicketDiagnosisApi, getTaskApi, listTasksApi, streamTaskEvents } from '@/api/agentTask'
 import { advanceAuthSession } from '@/utils/request/token'
 import AgentConsole from './console.vue'
 
@@ -14,6 +14,7 @@ const confirmCalls: Array<{ id: string; confirmationId: string; approved: boolea
 
 vi.mock('@/api/agentTask', () => ({
   createTaskApi: vi.fn().mockResolvedValue({ taskId: 'task-1' }),
+  createTicketDiagnosisApi: vi.fn().mockResolvedValue({ taskId: 'task-diagnosis' }),
   confirmTaskApi: vi.fn().mockImplementation(async (id: string, confirmationId: string, approved: boolean) => {
     confirmCalls.push({ id, confirmationId, approved })
     return { approved }
@@ -167,6 +168,16 @@ describe('AgentConsole', () => {
     await flushPromises()
 
     expect(wrapper.get('.alert-stub').text()).toContain('已达最大步数上限')
+  })
+
+  it('submits a pinned ticket diagnosis from the workbench', async () => {
+    const wrapper = await mountConsole('/agent/console?ticketId=T-7')
+    expect(wrapper.text()).toContain('工单辅助诊断')
+    await wrapper.findAll('button').find((button) => button.text() === '开始诊断')!.trigger('click')
+    await flushPromises()
+    expect(createTicketDiagnosisApi).toHaveBeenCalledWith('T-7')
+    expect(createTaskApi).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('opens the confirmation for each direct task URL', async () => {

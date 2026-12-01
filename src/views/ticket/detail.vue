@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import dayjs from 'dayjs'
 import { message } from 'ant-design-vue'
 import { useRoute, useRouter } from 'vue-router'
+import { AGENT_CONSOLE } from '@/router/agentRoutes'
 import { useAuthStore } from '@/store/auth'
 import { getAssetBatchApi } from '@/api/asset'
 import { getUserOptionsApi } from '@/api/auth'
@@ -217,6 +218,13 @@ onMounted(() => {
       </template>
       <template #extra>
         <a-space>
+          <a-button
+            v-if="detail && authStore.permissions.includes('agent:task') && authStore.permissions.includes('ticket:view')"
+            size="small"
+            @click="router.push({ path: AGENT_CONSOLE, query: { ticketId: detail.id } })"
+          >
+            AI 辅助诊断
+          </a-button>
           <Permission code="ticket:assign">
             <a-button
               v-if="isActionAvailable('assign')"
