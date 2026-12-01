@@ -427,6 +427,12 @@ export const handlers = [
       keyword: url.searchParams.get('keyword') || undefined,
       startDate: url.searchParams.get('startDate') || undefined,
       endDate: url.searchParams.get('endDate') || undefined,
+      deadline: (url.searchParams.get('deadline') || undefined) as TicketListQueryDto['deadline'],
+      deadlineAsOf: url.searchParams.get('deadlineAsOf') || undefined,
+    }
+    if (!buildUserProfile(session.username).permissions.includes('ticket:view')) return fail(403, '无权查看工单')
+    if (query.deadline && query.deadline !== 'overdue' && query.deadline !== 'due-soon') {
+      return fail(400, '无效的截止时间筛选')
     }
     return ok(queryTickets(query))
   }),

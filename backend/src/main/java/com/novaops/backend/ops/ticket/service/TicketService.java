@@ -23,6 +23,7 @@ import com.novaops.backend.ops.ticket.model.TicketAssetRelationRecord;
 import com.novaops.backend.ops.ticket.model.TicketAttachmentRecord;
 import com.novaops.backend.ops.ticket.model.TicketCommentRecord;
 import com.novaops.backend.ops.ticket.model.TicketRecord;
+import com.novaops.backend.ops.ticket.model.TicketDeadline;
 import com.novaops.backend.ops.ticket.model.TicketTimelineRecord;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -58,13 +59,16 @@ public class TicketService {
 
     LocalDateTime startDate = DateTimeUtils.parseIsoDateTime(query.getStartDate());
     LocalDateTime endDate = DateTimeUtils.parseIsoDateTime(query.getEndDate());
+    TicketDeadline deadline = TicketDeadline.forFilter(
+        query.getDeadline(), DateTimeUtils.parseIsoDateTime(query.getDeadlineAsOf()));
 
     long total = ticketMapper.countTickets(
         query.getStatus(),
         query.getPriority(),
         query.getKeyword(),
         startDate,
-        endDate
+        endDate,
+        deadline
     );
 
     List<TicketRecord> records = ticketMapper.queryTickets(
@@ -73,6 +77,7 @@ public class TicketService {
         query.getKeyword(),
         startDate,
         endDate,
+        deadline,
         offset,
         pageSize
     );
@@ -478,6 +483,7 @@ public class TicketService {
     response.setCreatorName(record.getCreatorName());
     response.setCreatedAt(DateTimeUtils.toIsoString(record.getCreatedAt()));
     response.setUpdatedAt(DateTimeUtils.toIsoString(record.getUpdatedAt()));
+    response.setDueDate(DateTimeUtils.toIsoString(record.getDueDate()));
     response.setAssetIds(assetIds);
     return response;
   }

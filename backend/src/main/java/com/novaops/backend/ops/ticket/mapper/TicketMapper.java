@@ -4,6 +4,7 @@ import com.novaops.backend.ops.ticket.model.TicketAssetRelationRecord;
 import com.novaops.backend.ops.ticket.model.TicketAttachmentRecord;
 import com.novaops.backend.ops.ticket.model.TicketCommentRecord;
 import com.novaops.backend.ops.ticket.model.TicketRecord;
+import com.novaops.backend.ops.ticket.model.TicketDeadline;
 import com.novaops.backend.ops.ticket.model.TicketTimelineRecord;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -16,7 +17,8 @@ public interface TicketMapper {
       @Param("priority") String priority,
       @Param("keyword") String keyword,
       @Param("startDate") LocalDateTime startDate,
-      @Param("endDate") LocalDateTime endDate
+      @Param("endDate") LocalDateTime endDate,
+      @Param("deadline") TicketDeadline deadline
   );
 
   List<TicketRecord> queryTickets(
@@ -25,6 +27,7 @@ public interface TicketMapper {
       @Param("keyword") String keyword,
       @Param("startDate") LocalDateTime startDate,
       @Param("endDate") LocalDateTime endDate,
+      @Param("deadline") TicketDeadline deadline,
       @Param("offset") long offset,
       @Param("limit") long limit
   );

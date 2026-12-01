@@ -14,6 +14,8 @@ public class TicketListQuery {
   private String keyword;
   private String startDate;
   private String endDate;
+  private String deadline;
+  private String deadlineAsOf;
 
   public Long getPage() {
     return page;
@@ -70,4 +72,9 @@ public class TicketListQuery {
   public void setEndDate(String endDate) {
     this.endDate = endDate;
   }
+
+  public String getDeadline() { return deadline; }
+  public void setDeadline(String deadline) { this.deadline = deadline; }
+  public String getDeadlineAsOf() { return deadlineAsOf; }
+  public void setDeadlineAsOf(String deadlineAsOf) { this.deadlineAsOf = deadlineAsOf; }
 }

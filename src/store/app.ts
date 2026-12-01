@@ -48,6 +48,7 @@ export const useAppStore = defineStore('app', {
       const workspace = route.matched.find((record) => record.path === AGENT_WORKSPACE)
       const name = String(workspace?.name || route.name || '')
       const path = workspace?.path || route.path
+      const rememberLocation = Boolean(workspace) || path === '/ops/ticket/list'
       
       //只要包含一个就终止
       if (!name || !path || ['Login', 'Forbidden', 'NotFound', 'NotFoundPage'].includes(name)) {
@@ -65,9 +66,9 @@ export const useAppStore = defineStore('app', {
           name,
           closable: path !== '/home',
           keepAlive: Boolean((workspace?.meta ?? route.meta).keepAlive),
-          location: workspace ? route.fullPath : undefined,
+          location: rememberLocation ? route.fullPath : undefined,
         })
-      } else if (workspace) {
+      } else if (rememberLocation) {
         existed.location = route.fullPath
       }
 
