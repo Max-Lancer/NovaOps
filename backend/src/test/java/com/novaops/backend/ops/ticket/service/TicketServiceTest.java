@@ -17,6 +17,8 @@ import com.novaops.backend.common.security.CurrentSession;
 import com.novaops.backend.ops.ticket.dto.CreateCommentRequest;
 import com.novaops.backend.ops.ticket.dto.TicketActionRequest;
 import com.novaops.backend.ops.ticket.dto.TicketDetailResponse;
+import com.novaops.backend.ops.ticket.dto.TicketListQuery;
+import com.novaops.backend.ops.ticket.model.TicketTimelineRecord;
 import com.novaops.backend.ops.ticket.mapper.TicketMapper;
 import com.novaops.backend.ops.ticket.model.TicketRecord;
 import java.util.List;
@@ -68,6 +70,40 @@ class TicketServiceTest {
       when(authService.requireEnabledUser(assigneeId)).thenReturn(user);
     }
     when(ticketMapper.transitionTicket(any(), any())).thenReturn(1);
+  }
+
+  @Test
+  void reportedTicketsUseCreatorScopeAndOnlyExposeStatusChanges() {
+    TicketRecord record = recordOf("processing");
+    record.setCreatorId(SESSION.getUserId());
+    TicketListQuery query = new TicketListQuery();
+    query.setPage(2L);
+    when(ticketMapper.queryReported(SESSION.getUserId(), 10, 10)).thenReturn(List.of(record));
+    when(ticketMapper.countReported(SESSION.getUserId())).thenReturn(11L);
+    var reports = ticketService.listReported(SESSION, query);
+    assertThat(reports.getTotal()).isEqualTo(11);
+    assertThat(reports.getList()).singleElement().satisfies(item -> {
+      assertThat(item.description()).isNull();
+      assertThat(item.progress()).isEmpty();
+    });
+
+    when(ticketMapper.findTicket(TICKET_ID)).thenReturn(record);
+    var move = new TicketTimelineRecord();
+    move.setFromStatus("pending");
+    move.setToStatus("processing");
+    move.setRemark("内部处置说明");
+    var edit = new TicketTimelineRecord();
+    edit.setFromStatus("processing");
+    edit.setToStatus("processing");
+    when(ticketMapper.listTimeline(TICKET_ID)).thenReturn(List.of(move, edit));
+    assertThatThrownBy(() -> ticketService.reportedDetail(
+        new CurrentSession("another", "another", "Other"), TICKET_ID))
+        .isInstanceOf(BusinessException.class);
+    verify(ticketMapper, never()).listTimeline(TICKET_ID);
+    assertThat(ticketService.reportedDetail(SESSION, TICKET_ID).progress())
+        .singleElement().satisfies(item -> assertThat(item.status()).isEqualTo("processing"));
+    verify(ticketMapper, never()).listAttachments(TICKET_ID);
+    verify(ticketMapper, never()).listComments(TICKET_ID);
   }
 
   @Test

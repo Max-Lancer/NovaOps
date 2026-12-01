@@ -281,6 +281,10 @@ public class AgentTaskEngine {
     } catch (TimeoutException ex) {
       future.cancel(true);
       return ToolResult.failed("工具执行超时（>" + config.stepTimeoutSeconds() + "s）");
+    } catch (InterruptedException ex) {
+      future.cancel(true);
+      Thread.currentThread().interrupt();
+      throw ex;
     } catch (ExecutionException ex) {
       return ToolResult.failed("工具执行异常：" + rootMessage(ex.getCause() == null ? ex : ex.getCause()));
     }

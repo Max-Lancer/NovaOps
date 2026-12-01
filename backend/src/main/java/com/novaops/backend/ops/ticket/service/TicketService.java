@@ -9,6 +9,7 @@ import com.novaops.backend.common.util.IdGenerator;
 import com.novaops.backend.ops.ticket.dto.AttachmentDownload;
 import com.novaops.backend.ops.ticket.dto.CreateCommentRequest;
 import com.novaops.backend.ops.ticket.dto.CreateTicketRequest;
+import com.novaops.backend.ops.ticket.dto.ReportedTicketResponse;
 import com.novaops.backend.ops.ticket.dto.TicketActionRequest;
 import com.novaops.backend.ops.ticket.dto.TicketAttachmentResponse;
 import com.novaops.backend.ops.ticket.dto.TicketCommentResponse;
@@ -110,6 +111,35 @@ public class TicketService {
         .map(record -> toListItem(record, assetMap.getOrDefault(record.getId(), Collections.emptyList())))
         .toList();
     return new PageResult<>(list, page, pageSize, total);
+  }
+
+  public PageResult<ReportedTicketResponse> listReported(CurrentSession session, TicketListQuery query) {
+    long page = query.getPage() == null || query.getPage() < 1 ? 1 : query.getPage();
+    long pageSize = query.getPageSize() == null || query.getPageSize() < 1 ? 10 : query.getPageSize();
+    String userId = session.getUserId();
+    List<ReportedTicketResponse> tickets = ticketMapper.queryReported(userId, (page - 1) * pageSize, pageSize)
+        .stream().map(record -> toReported(record, null, List.of())).toList();
+    return new PageResult<>(tickets, page, pageSize, ticketMapper.countReported(userId));
+  }
+
+  public ReportedTicketResponse reportedDetail(CurrentSession session, String ticketId) {
+    TicketRecord record = requireTicket(ticketId);
+    if (!session.getUserId().equals(record.getCreatorId())) {
+      throw new BusinessException(404, "工单不存在");
+    }
+    List<ReportedTicketResponse.Progress> progress = ticketMapper.listTimeline(ticketId).stream()
+        .filter(item -> StringUtils.hasText(item.getToStatus()) && !item.getToStatus().equals(item.getFromStatus()))
+        .map(item -> new ReportedTicketResponse.Progress(
+            item.getToStatus(), DateTimeUtils.toIsoString(item.getCreatedAt())))
+        .toList();
+    return toReported(record, record.getDescription(), progress);
+  }
+
+  private ReportedTicketResponse toReported(
+      TicketRecord ticket, String description, List<ReportedTicketResponse.Progress> progress) {
+    return new ReportedTicketResponse(ticket.getId(), ticket.getTitle(), ticket.getStatus(), ticket.getPriority(),
+        DateTimeUtils.toIsoString(ticket.getCreatedAt()), DateTimeUtils.toIsoString(ticket.getUpdatedAt()),
+        description, progress);
   }
 
   public TicketDetailResponse detail(CurrentSession session, String ticketId) {

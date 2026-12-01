@@ -5,6 +5,7 @@ import { message } from 'ant-design-vue'
 import { createTicketApi } from '@/api/ticket'
 import { listTasksApi, type AgentTaskDto } from '@/api/agentTask'
 import { useAuthStore } from '@/store/auth'
+import { AGENT_CONSOLE } from '@/router/agentRoutes'
 import type { TicketPriority } from '@/types/ticket'
 
 defineOptions({ name: 'Home' })
@@ -72,6 +73,8 @@ const submitReport = async () => {
     reportForm.priority = 'medium'
     if (authStore.permissions.includes('ticket:view')) {
       void router.push(`/ops/ticket/detail/${ticket.id}`)
+    } else {
+      void router.push({ path: '/ops/ticket/reported', query: { id: ticket.id } })
     }
   } finally {
     submitting.value = false
@@ -104,7 +107,7 @@ onActivated(() => {
         <ul v-else class="confirm-list">
           <li v-for="task in confirmations" :key="task.id">
             <span>{{ task.goal }}</span>
-            <a-button size="small" type="link" @click="router.push('/agent/console')">去确认</a-button>
+            <a-button size="small" type="link" @click="router.push({ path: AGENT_CONSOLE, query: { taskId: task.id } })">去确认</a-button>
           </li>
         </ul>
       </a-card>
@@ -114,6 +117,7 @@ onActivated(() => {
           <p>报故障、申请接单，或查看工单与资产。</p>
           <a-space wrap>
             <a-button v-if="canReport" @click="reportOpen = true">报故障</a-button>
+            <RouterLink v-if="canReport" to="/ops/ticket/reported">我发起的报修</RouterLink>
             <a-button v-if="canClaim" @click="router.push('/ops/ticket/claim')">待接工单</a-button>
             <a-button v-if="canClaim && !canViewTickets" @click="router.push('/ops/ticket/mine')">我的工单</a-button>
             <a-button v-if="canDashboard" type="primary" @click="router.push('/ops/dashboard')">运维看板</a-button>

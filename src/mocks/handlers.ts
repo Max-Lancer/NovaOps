@@ -59,6 +59,8 @@ import {
   queryTickets,
   queryClaimQueue,
   queryMine,
+  queryReported,
+  getReportedTicket,
   buildTicketMetrics,
   updateTicket,
   uploadTicketAttachment,
@@ -438,6 +440,23 @@ export const handlers = [
     const url = new URL(request.url)
     const user = getUser(session.username)
     return ok(queryMine(user?.id || session.username, Number(url.searchParams.get('page') || 1), Number(url.searchParams.get('pageSize') || 10)))
+  }),
+
+  http.get('/api/tickets/reported', ({ request }) => {
+    if (shouldPassthroughTicketBackend) return passthrough()
+    const session = getSession(request)
+    if (!session) return fail(401, 'token 无效')
+    const { searchParams } = new URL(request.url)
+    return ok(queryReported(ticketActor(session.username).userId,
+      Number(searchParams.get('page') || 1), Number(searchParams.get('pageSize') || 10)))
+  }),
+
+  http.get('/api/tickets/reported/:id', ({ request, params }) => {
+    if (shouldPassthroughTicketBackend) return passthrough()
+    const session = getSession(request)
+    if (!session) return fail(401, 'token 无效')
+    const ticket = getReportedTicket(String(params.id), ticketActor(session.username).userId)
+    return ticket ? ok(ticket) : fail(404, '工单不存在')
   }),
 
   http.get('/api/tickets/:id', async ({ request, params }) => {
