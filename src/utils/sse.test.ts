@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { advanceAuthSession } from '@/utils/request/token'
 import { streamSse } from './sse'
 
-vi.mock('@/utils/request/token', () => ({ getAccessToken: () => 'test-token' }))
+vi.mock(import('@/utils/request/token'), async (importOriginal) => ({
+  ...await importOriginal(),
+  getAccessToken: () => 'test-token',
+}))
 
 describe('streamSse', () => {
   afterEach(() => {
@@ -98,5 +102,17 @@ describe('streamSse', () => {
     expect(events[2]?.[1]).toEqual({ confirmationId: 'confirm-123', tool: 'ticket.transfer' })
     expect(warnSpy).toHaveBeenCalledWith('[sse] unknown event:', 'heartbeat')
     warnSpy.mockRestore()
+  })
+
+  it('does not retry an old 401 stream using the next session', async () => {
+    let resolveFetch!: (response: Response) => void
+    const fetch = vi.fn().mockReturnValue(new Promise((resolve) => { resolveFetch = resolve }))
+    vi.stubGlobal('fetch', fetch)
+    const request = streamSse('/agent/tasks/old/stream', {}, vi.fn(), new AbortController().signal)
+    advanceAuthSession()
+    resolveFetch(new Response(null, { status: 401 }))
+
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 })
