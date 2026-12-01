@@ -1,0 +1,48 @@
+{
+  "baseUrl": "http://127.0.0.1:8090",
+  "sourceSha256": "ac25e942a6ef8b666903c9339abf95bb685906609f3730ecb03e8d0379b5ff95",
+  "status": "blocked",
+  "reason": "<urlopen error [WinError 10061] 由于目标计算机积极拒绝，无法连接。>",
+  "cases": [
+    {
+      "id": "R01",
+      "status": "not_run"
+    },
+    {
+      "id": "R02",
+      "status": "not_run"
+    },
+    {
+      "id": "R03",
+      "status": "not_run"
+    },
+    {
+      "id": "R04",
+      "status": "not_run"
+    },
+    {
+      "id": "R05",
+      "status": "not_run"
+    },
+    {
+      "id": "R06",
+      "status": "not_run"
+    },
+    {
+      "id": "R07",
+      "status": "not_run"
+    },
+    {
+      "id": "R08",
+      "status": "not_run"
+    },
+    {
+      "id": "R09",
+      "status": "not_run"
+    },
+    {
+      "id": "R10",
+      "status": "not_run"
+    }
+  ]
+}

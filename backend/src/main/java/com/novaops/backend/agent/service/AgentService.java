@@ -36,6 +36,7 @@ public class AgentService {
   private final AgentWorkflowOrchestrator orchestrator;
   private final ObjectMapper objectMapper;
   private final Executor taskExecutor;
+  private final RagAuditSettings auditSettings;
   private final long timeout;
 
   public AgentService(
@@ -43,11 +44,13 @@ public class AgentService {
       AgentWorkflowOrchestrator orchestrator,
       ObjectMapper objectMapper,
       @Qualifier("agentTaskExecutor") Executor taskExecutor,
+      RagAuditSettings auditSettings,
       @Value("${app.agent.sse-timeout-ms:120000}") long timeout) {
     this.mapper = mapper;
     this.orchestrator = orchestrator;
     this.objectMapper = objectMapper;
     this.taskExecutor = taskExecutor;
+    this.auditSettings = auditSettings;
     this.timeout = timeout;
   }
 
@@ -300,7 +303,11 @@ public class AgentService {
 
   private Map<String, Object> executionAudit(RouteDecision route, WorkflowResult result, long elapsedMs) {
     Map<String, Object> audit = new LinkedHashMap<>(routePayload(route));
+    audit.put("ragSettings", auditSettings.snapshot());
     audit.put("retrievalExecuted", result.retrievalExecuted());
+    if (result.retrievalTrace() != null) {
+      audit.put("retrievalTrace", result.retrievalTrace());
+    }
     audit.put("retrievedCount", result.retrievedCount());
     audit.put("validatedCount", result.validatedCount());
     audit.put("retrievedChunks", summarizeChunks(result.retrievedChunks()));

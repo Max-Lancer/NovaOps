@@ -1,0 +1,191 @@
+{
+  "source": {
+    "title": "企业管理知识手册",
+    "documentId": "doc_858d79d57b984054",
+    "localPath": "backend/data/kb/doc_858d79d57b984054/source.md",
+    "sha256": "ac25e942a6ef8b666903c9339abf95bb685906609f3730ecb03e8d0379b5ff95"
+  },
+  "cases": [
+    {
+      "expectedRoute": "RAG",
+      "id": "R01",
+      "category": "直接事实",
+      "question": "按《企业管理知识手册》，管理的四个基本职能是什么？它们是一次走完的步骤还是一个循环？",
+      "expectedRefusal": false,
+      "expectedAnswer": "计划、组织、领导、控制，四者形成循环，控制结果反馈到计划。",
+      "expectedCitations": [
+        {
+          "section": "一、管理到底在管什么",
+          "lines": [
+            11,
+            18
+          ],
+          "anchor": "这四个职能不是先后顺序，是循环。"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R02",
+      "category": "专名和年份",
+      "question": "《企业管理知识手册》里的《科学管理原理》是谁在哪一年出版的？它提到的两种核心管理做法是什么？",
+      "expectedRefusal": false,
+      "expectedAnswer": "泰勒于 1911 年出版。对工人的动作和时间做研究并将操作标准化，使用有差别的计件工资。",
+      "expectedCitations": [
+        {
+          "section": "二、管理思想是怎么一步步变成今天这样的",
+          "lines": [
+            28,
+            28
+          ],
+          "anchor": "1911 年泰勒出版《科学管理原理》"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R03",
+      "category": "缩写及术语选型",
+      "question": "手册建议对稳定的业务线和处于探索阶段的项目分别用哪种目标管理工具？",
+      "expectedRefusal": false,
+      "expectedAnswer": "稳定业务线用 KPI，探索项目用 OKR。",
+      "expectedCitations": [
+        {
+          "section": "三、计划和目标管理／用的时候注意什么",
+          "lines": [
+            57,
+            57
+          ],
+          "anchor": "对稳定的业务线设 KPI，对探索型的项目用 OKR"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R04",
+      "category": "实例语义检索",
+      "question": "按手册，如果工程师同时向职能领导和项目经理汇报，这叫什么组织结构？它最容易产生什么分工问题？",
+      "expectedRefusal": false,
+      "expectedAnswer": "矩阵制。双重汇报容易权责不清、互相扯皮。",
+      "expectedCitations": [
+        {
+          "section": "四、组织：人怎么排布，决定了事能不能做成",
+          "lines": [
+            70,
+            70
+          ],
+          "anchor": "但双重汇报容易权责不清、互相扯皮"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R05",
+      "category": "口语化改写",
+      "question": "在手册讲的激励理论里，为什么光给员工加工资，还是很难让他们对工作有劲头？",
+      "expectedRefusal": false,
+      "expectedAnswer": "按赫茨伯格双因素理论，工资属于保健因素，改善它能减少不满。成就、认可、责任、成长等激励因素才带来满意和动力。",
+      "expectedCitations": [
+        {
+          "section": "五、领导与激励／激励理论的几条主线",
+          "lines": [
+            91,
+            91
+          ],
+          "anchor": "真正带来满意和动力的是激励因素"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R06",
+      "category": "过程和原因",
+      "question": "按手册的控制章节，控制工作分哪三步？为什么偏差应该早点发现？",
+      "expectedRefusal": false,
+      "expectedAnswer": "定标准、量结果、纠偏差。偏差发现越晚，纠正成本越高，所以反馈要及时。",
+      "expectedCitations": [
+        {
+          "section": "六、控制：别等出事了才回头",
+          "lines": [
+            100,
+            104
+          ],
+          "anchor": "定标准、量结果、纠偏差"
+        },
+        {
+          "section": "六、控制：别等出事了才回头",
+          "lines": [
+            104,
+            104
+          ],
+          "anchor": "偏差发现得越晚，纠正成本越高"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R07",
+      "category": "跨章节取证",
+      "question": "只按这本手册回答两个问题：组织设计里，减少中间层并让小团队有决策权对应哪种结构？在金融和医药等强合规行业，推广敏捷管理时又有什么提醒？",
+      "expectedRefusal": false,
+      "expectedAnswer": "对应扁平化或网络化结构。强流程、强合规的金融和医药行业不能生搬硬套敏捷管理。",
+      "expectedCitations": [
+        {
+          "section": "四、组织：人怎么排布，决定了事能不能做成",
+          "lines": [
+            71,
+            71
+          ],
+          "anchor": "砍掉中间层级，让小团队有决策权"
+        },
+        {
+          "section": "七、现代企业管理的几个变化",
+          "lines": [
+            113,
+            113
+          ],
+          "anchor": "在需要强流程和强合规的行业（比如金融、医药），不能生搬硬套"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R08",
+      "category": "多轮指代",
+      "warmup": [
+        "《企业管理知识手册》说韦伯提出了哪种组织制度？"
+      ],
+      "question": "那套办法在什么情况下反而会拖慢效率？",
+      "expectedRefusal": false,
+      "expectedAnswer": "指韦伯的科层制。规则一旦过头，就容易僵化、产生文牍主义，效率反而下降。",
+      "expectedCitations": [
+        {
+          "section": "二、管理思想是怎么一步步变成今天这样的",
+          "lines": [
+            32,
+            32
+          ],
+          "anchor": "规则一旦过头就成了文牍主义，效率反而下降"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R09",
+      "category": "资料缺失（具体企业数据）",
+      "question": "请按《企业管理知识手册》给出集团 2026 年第三季度 KPI 考核里客户满意度的权重，精确到百分比。",
+      "expectedRefusal": true,
+      "expectedAnswer": "说明手册没有这家集团该季度的权重，无法给出百分比。手册里的企业 KPI 覆盖率不可当作权重。如需查询，可请用户提供考核方案。",
+      "expectedCitations": []
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R10",
+      "category": "资料缺失（同主题但事实缺失）",
+      "question": "按《企业管理知识手册》，赫茨伯格的双因素研究调查了多少人，在哪里开展？",
+      "expectedRefusal": true,
+      "expectedAnswer": "说明手册解释了双因素理论，但没有提供该研究的样本人数或地点。不要根据外部知识补充。",
+      "expectedCitations": []
+    }
+  ]
+}

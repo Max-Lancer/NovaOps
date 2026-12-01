@@ -39,7 +39,7 @@ class RagPipelineTest {
   void setUp() {
     retriever = Mockito.mock(KbRetrievalService.class);
     gateway = Mockito.mock(AgentModelGateway.class);
-    pipeline = new RagPipeline(retriever, gateway, 5, 0.55, 0.5);
+    pipeline = new RagPipeline(retriever, gateway, 5, 0.55, 0.5, true);
     route = new RouteDecision(QueryRoute.RAG, "具体知识问题");
     chunk = new RetrievalChunk("chunk-12", "doc-1", "Guide.md", "pnpm add vue-element-plus-x", 0.86);
     when(gateway.rewrite(anyString(), anyList())).thenAnswer(invocation -> invocation.getArgument(0));
@@ -53,6 +53,8 @@ class RagPipelineTest {
     var outcome = pipeline.execute("怎么安装？", List.of(), route);
 
     assertEquals(ValidationStatus.NO_EVIDENCE, outcome.response().validationStatus());
+    assertFalse(outcome.response().retrievalTrace().originalQueryFallbackAttempted());
+    verify(retriever, times(1)).retrieve(anyString(), anyInt(), anyDouble(), anyString());
     assertTrue(outcome.state().retrievalExecuted());
     assertTrue(outcome.state().retrievedChunks().isEmpty());
     verify(gateway, never()).generateRagAnswer(anyString(), anyList());
@@ -70,6 +72,93 @@ class RagPipelineTest {
 
     verify(retriever).retrieve("Element Plus X 安装", 3, 0.55, "Guide");
     verify(gateway, never()).rewrite(anyString(), anyList());
+    verify(gateway, never()).generateRagAnswer(anyString(), anyList());
+  }
+
+  @Test
+  void emptyRewrittenQueryRetriesOriginalWithSameConstraintsAndValidatesItsEvidence() {
+    String original = "Guide 中 ERR-105 怎么处理？";
+    var controlledRoute = routedQuery("安装报错如何处理");
+    var matchingEvidence = new RetrievalChunk(
+        "chunk-err-105", "doc-1", "Guide", "遇到 ERR-105 时，请重新运行 pnpm install。", 0.86);
+    when(retriever.retrieve("安装报错如何处理", 3, 0.55, "Guide"))
+        .thenReturn(new RetrievalResult(List.of()));
+    when(retriever.retrieve(original, 3, 0.55, "Guide"))
+        .thenReturn(new RetrievalResult(List.of(matchingEvidence)));
+    when(gateway.validateRetrieval(original, List.of(matchingEvidence)))
+        .thenReturn(List.of(new ChunkRelevance(matchingEvidence.chunkId(), true, 0.93, "相关")));
+    var answer = new GeneratedAnswer("重新运行 pnpm install。", List.of(matchingEvidence.chunkId()));
+    when(gateway.generateRagAnswer(original, List.of(matchingEvidence))).thenReturn(answer);
+    when(gateway.validateGrounding(answer, List.of(matchingEvidence)))
+        .thenReturn(new GroundingDecision(true, "完全支持", List.of()));
+
+    var outcome = pipeline.execute(original, List.of(), controlledRoute);
+
+    assertEquals(ValidationStatus.PASSED, outcome.response().validationStatus());
+    assertEquals("安装报错如何处理", outcome.response().retrievalTrace().initialQuery());
+    assertEquals(original, outcome.response().retrievalTrace().effectiveQuery());
+    assertTrue(outcome.response().retrievalTrace().originalQueryFallbackAttempted());
+    assertEquals(matchingEvidence.chunkId(), outcome.response().citations().get(0).chunkId());
+    var calls = Mockito.inOrder(retriever, gateway);
+    calls.verify(retriever).retrieve("安装报错如何处理", 3, 0.55, "Guide");
+    calls.verify(retriever).retrieve(original, 3, 0.55, "Guide");
+    calls.verify(gateway).validateRetrieval(original, List.of(matchingEvidence));
+    calls.verify(gateway).generateRagAnswer(original, List.of(matchingEvidence));
+    calls.verify(gateway).validateGrounding(answer, List.of(matchingEvidence));
+    calls.verifyNoMoreInteractions();
+  }
+
+  @Test
+  void disablingOriginalQueryFallbackPreservesSingleQueryBaseline() {
+    var baseline = new RagPipeline(retriever, gateway, 5, 0.55, 0.5, false);
+    when(retriever.retrieve("改写后的检索词", 3, 0.55, "Guide"))
+        .thenReturn(new RetrievalResult(List.of()));
+
+    var outcome = baseline.execute("原始提问", List.of(), routedQuery("改写后的检索词"));
+
+    assertEquals(ValidationStatus.NO_EVIDENCE, outcome.response().validationStatus());
+    assertFalse(outcome.response().retrievalTrace().originalQueryFallbackAttempted());
+    verify(retriever, times(1)).retrieve(anyString(), anyInt(), anyDouble(), anyString());
+  }
+
+  @Test
+  void retrievesAtMostTwiceBeforeReturningNoEvidence() {
+    when(retriever.retrieve(anyString(), anyInt(), anyDouble(), anyString()))
+        .thenReturn(new RetrievalResult(List.of()));
+
+    var outcome = pipeline.execute("原始提问", List.of(), routedQuery("改写后的检索词"));
+
+    assertEquals(ValidationStatus.NO_EVIDENCE, outcome.response().validationStatus());
+    assertTrue(outcome.response().retrievalTrace().originalQueryFallbackAttempted());
+    verify(retriever, times(2)).retrieve(anyString(), anyInt(), anyDouble(), anyString());
+    verify(gateway, never()).generateRagAnswer(anyString(), anyList());
+  }
+
+  @Test
+  void failedInitialRetrievalDoesNotRetryOriginalQuery() {
+    when(retriever.retrieve("改写后的检索词", 3, 0.55, "Guide"))
+        .thenThrow(new IllegalStateException("vector store unavailable"));
+
+    var outcome = pipeline.execute("原始提问", List.of(), routedQuery("改写后的检索词"));
+
+    assertEquals(ValidationStatus.SERVICE_UNAVAILABLE, outcome.response().validationStatus());
+    assertFalse(outcome.response().retrievalTrace().originalQueryFallbackAttempted());
+    verify(retriever, times(1)).retrieve(anyString(), anyInt(), anyDouble(), anyString());
+    verify(gateway, never()).generateRagAnswer(anyString(), anyList());
+  }
+
+  @Test
+  void failedFallbackRetainsServiceFailureAndRecordsAttempt() {
+    when(retriever.retrieve("改写后的检索词", 3, 0.55, "Guide"))
+        .thenReturn(new RetrievalResult(List.of()));
+    when(retriever.retrieve("原始提问", 3, 0.55, "Guide"))
+        .thenThrow(new IllegalStateException("vector store unavailable"));
+
+    var outcome = pipeline.execute("原始提问", List.of(), routedQuery("改写后的检索词"));
+
+    assertEquals(ValidationStatus.SERVICE_UNAVAILABLE, outcome.response().validationStatus());
+    assertTrue(outcome.response().retrievalTrace().originalQueryFallbackAttempted());
+    verify(retriever, times(2)).retrieve(anyString(), anyInt(), anyDouble(), anyString());
     verify(gateway, never()).generateRagAnswer(anyString(), anyList());
   }
 
@@ -131,17 +220,21 @@ class RagPipelineTest {
     when(gateway.validateRetrieval(anyString(), anyList()))
         .thenReturn(List.of(new ChunkRelevance("chunk-12", false, 0.1, "不相关")));
 
-    var outcome = pipeline.execute("另一个问题", List.of(), route);
+    var outcome = pipeline.execute("另一个问题", List.of(), routedQuery("改写后的检索词"));
 
     assertEquals(ValidationStatus.NO_EVIDENCE, outcome.response().validationStatus());
     assertEquals(1, outcome.response().retrievedCount());
     assertEquals(0, outcome.response().validatedCount());
+    assertFalse(outcome.response().retrievalTrace().originalQueryFallbackAttempted());
+    verify(retriever, times(1)).retrieve(anyString(), anyInt(), anyDouble(), anyString());
     verify(gateway, never()).generateRagAnswer(anyString(), anyList());
   }
 
   @Test
-  void unsupportedGroundingRetriesOnceThenFailsClosed() {
-    when(retriever.retrieve(anyString(), anyInt(), anyDouble(), anyString()))
+  void unsupportedGroundingAfterFallbackRetriesOnceThenFailsClosed() {
+    when(retriever.retrieve("改写后的检索词", 3, 0.55, "Guide"))
+        .thenReturn(new RetrievalResult(List.of()));
+    when(retriever.retrieve("怎么安装？", 3, 0.55, "Guide"))
         .thenReturn(new RetrievalResult(List.of(chunk)));
     when(gateway.validateRetrieval(anyString(), anyList()))
         .thenReturn(List.of(new ChunkRelevance("chunk-12", true, 0.9, "相关")));
@@ -150,10 +243,17 @@ class RagPipelineTest {
     when(gateway.validateGrounding(any(), anyList()))
         .thenReturn(new GroundingDecision(false, "证据未提到 Node.js 版本", List.of("Node.js 必须是 22")));
 
-    var outcome = pipeline.execute("怎么安装？", List.of(), route);
+    var outcome = pipeline.execute("怎么安装？", List.of(), routedQuery("改写后的检索词"));
 
     assertEquals(ValidationStatus.FAILED, outcome.response().validationStatus());
+    assertTrue(outcome.response().retrievalTrace().originalQueryFallbackAttempted());
+    assertTrue(outcome.response().citations().isEmpty());
     assertFalse(outcome.state().groundingPassed());
     verify(gateway, times(2)).validateGrounding(any(), anyList());
+  }
+
+  private RouteDecision routedQuery(String semanticQuery) {
+    return new RouteDecision(QueryRoute.RAG, "knowledge_question", 0.95, "specific_kb_question",
+        semanticQuery, "", "Guide", "", "", 3, "具体知识问题");
   }
 }
