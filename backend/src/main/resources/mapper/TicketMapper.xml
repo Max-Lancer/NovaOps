@@ -141,6 +141,18 @@
     limit #{limit} offset #{offset}
   </select>
 
+  <select id="countReported" resultType="long">
+    select count(1) from biz_ticket where creator_id = #{userId}
+  </select>
+
+  <select id="queryReported" resultType="com.novaops.backend.ops.ticket.model.TicketRecord">
+    select id, title, status, priority, created_at, updated_at
+    from biz_ticket
+    where creator_id = #{userId}
+    order by updated_at desc, id desc
+    limit #{limit} offset #{offset}
+  </select>
+
   <update id="updateTicket" parameterType="com.novaops.backend.ops.ticket.model.TicketRecord">
     update biz_ticket
     set title = #{title},

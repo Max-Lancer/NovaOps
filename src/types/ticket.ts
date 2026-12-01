@@ -64,6 +64,17 @@ export interface TicketDetailDto extends TicketListItemDto {
   attachments: TicketAttachmentDto[]
 }
 
+export interface ReportedTicketDto {
+  id: string
+  title: string
+  status: TicketStatus
+  priority: TicketPriority
+  createdAt: string
+  updatedAt: string
+  description?: string | null
+  progress: { status: TicketStatus; at: string }[]
+}
+
 export interface TicketListQueryDto {
   page?: number
   pageSize?: number

@@ -9,6 +9,7 @@ import type {
   TicketCommentDto,
   TicketDetailDto,
   TicketListItemDto,
+  ReportedTicketDto,
   TicketListQueryDto,
   TicketPriority,
   TicketStatus,
@@ -501,6 +502,33 @@ export const queryMine = (userId: string, page = 1, pageSize = 50): PageResult<T
     pageSize,
     total: filtered.length,
   }
+}
+
+const toReported = (ticket: TicketDetailDto, detail = false): ReportedTicketDto => ({
+  id: ticket.id,
+  title: ticket.title,
+  status: ticket.status,
+  priority: ticket.priority,
+  createdAt: ticket.createdAt,
+  updatedAt: ticket.updatedAt,
+  description: detail ? ticket.description : null,
+  progress: detail
+    ? ticket.timeline.flatMap((event) => event.toStatus && event.toStatus !== event.fromStatus
+      ? [{ status: event.toStatus, at: event.createdAt }] : []).sort((a, b) => b.at.localeCompare(a.at))
+    : [],
+})
+
+export const queryReported = (userId: string, page = 1, pageSize = 10): PageResult<ReportedTicketDto> => {
+  seedTickets()
+  const matches = tickets.filter((ticket) => ticket.creatorId === userId)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
+  return { list: matches.slice((page - 1) * pageSize, page * pageSize).map((ticket) => toReported(ticket)),
+    page, pageSize, total: matches.length }
+}
+
+export const getReportedTicket = (id: string, userId: string) => {
+  const ticket = getTicketDetail(id)
+  return ticket?.creatorId === userId ? toReported(ticket, true) : undefined
 }
 
 export const queryClaimQueue = (userId: string, page = 1, pageSize = 50): PageResult<TicketListItemDto> => {

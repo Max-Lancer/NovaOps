@@ -8,6 +8,7 @@ import type {
   TicketCommentDto,
   TicketDetailDto,
   TicketListItemDto,
+  ReportedTicketDto,
   TicketListQueryDto,
   UpdateTicketDto,
 } from '@/types/ticket'
@@ -23,6 +24,12 @@ export const getClaimQueueApi = (params: TicketListQueryDto) => {
 export const getMyTicketsApi = (params: TicketListQueryDto) => {
   return request.get<PageResult<TicketListItemDto>>('/tickets/mine', { params })
 }
+
+export const getReportedTicketsApi = (page: number) =>
+  request.get<PageResult<ReportedTicketDto>>('/tickets/reported', { params: { page, pageSize: 10 } })
+
+export const getReportedTicketApi = (id: string) =>
+  request.get<ReportedTicketDto>(`/tickets/reported/${encodeURIComponent(id)}`)
 
 export const getTicketDetailApi = (id: string) => {
   return request.get<TicketDetailDto>(`/tickets/${id}`)

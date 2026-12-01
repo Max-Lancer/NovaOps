@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -93,38 +94,44 @@ public class AgentTaskService {
   /** 启动/续跑引擎：终态事件先标记会话（让广播正确关闭流），再落库、再广播。 */
   private void submit(CurrentSession owner, EngineState state, AgentTaskSession agentSession) {
     try {
-      agentSession.future(java.util.concurrent.CompletableFuture.runAsync(() -> {
+      FutureTask<Void> future = new FutureTask<>(() -> {
+        if (agentSession.isTerminal()) return;
         try {
           engine.run(state, incoming -> {
-            if ("evidence".equals(incoming.type())) {
-              // 同步落库且不进入 SSE 历史，避免大结果占用会话内存或泄露到事件流。
-              persistEvidence(state.taskId(), incoming);
-              return;
+            synchronized (agentSession) {
+              if (agentSession.isTerminal()) return;
+              recordEvent(owner, state, agentSession, incoming);
             }
-            EngineEvent event = "result".equals(incoming.type())
-                ? validatedResult(state.taskId(), incoming) : incoming;
-            if ("result".equals(event.type()) || "error".equals(event.type())) {
-              agentSession.markTerminal();
-            }
-            persist(owner, state.taskId(), event);
-            agentSession.record(event);
           });
         } catch (Exception ex) {
-          // 引擎 try/catch 之外逃逸的异常兜底：标记终态并落 FAILED，
-          // 终态写入幂等（finishTask 带 status 守卫），不会覆盖已写入的取消/完成态
-          log.error("agent task execution failed unexpectedly: taskId={}", state.taskId(), ex);
-          agentSession.markTerminal();
-          EngineEvent errorEvent = EngineEvent.of(
-              "error", state.nextGlobalSeq(), Map.of("message", "任务执行异常，请重新发起"));
-          persist(owner, state.taskId(), errorEvent);
-          agentSession.record(errorEvent);
+          synchronized (agentSession) {
+            if (agentSession.isTerminal()) return;
+            log.error("agent task execution failed unexpectedly: taskId={}", state.taskId(), ex);
+            recordEvent(owner, state, agentSession, EngineEvent.of(
+                "error", state.nextGlobalSeq(), Map.of("message", "任务执行异常，请重新发起")));
+          }
         }
-      }, taskExecutor));
+      }, null);
+      agentSession.future(future);
+      taskExecutor.execute(future);
     } catch (RejectedExecutionException ex) {
       agentSession.markTerminal();
       taskMapper.finishTask(state.taskId(), "FAILED", null, "服务繁忙，请稍后重试");
       throw new BusinessException(429, "智能体服务繁忙，请稍后重试");
     }
+  }
+
+  private void recordEvent(CurrentSession owner, EngineState state, AgentTaskSession session, EngineEvent incoming) {
+    if ("evidence".equals(incoming.type())) {
+      persistEvidence(state.taskId(), incoming);
+      return;
+    }
+    EngineEvent event = "result".equals(incoming.type()) ? validatedResult(state.taskId(), incoming) : incoming;
+    if ("result".equals(event.type()) || "error".equals(event.type())) {
+      session.markTerminal();
+    }
+    persist(owner, state.taskId(), event);
+    session.record(event);
   }
 
   public SseEmitter openStream(CurrentSession session, String taskId) {
@@ -135,32 +142,31 @@ public class AgentTaskService {
   public Map<String, Object> confirm(
       CurrentSession session, String taskId, String confirmationId, boolean approved) {
     AgentTaskSession agentSession = requireSession(session, taskId);
-    EngineState state = agentSession.state();
-    if (agentSession.isTerminal()
-        || state.pendingConfirmationId() == null
-        || !state.pendingConfirmationId().equals(confirmationId)) {
-      throw new BusinessException(400, "确认请求无效或已过期");
-    }
-    if (approved) {
-      state.confirmApproved();
+    synchronized (agentSession) {
+      EngineState state = agentSession.state();
+      if (agentSession.isTerminal() || confirmationId == null || !confirmationId.equals(state.pendingConfirmationId())) {
+        throw new BusinessException(409, "确认请求已处理或已过期");
+      }
       taskMapper.updateTaskStatus(taskId, "RUNNING");
-    } else {
-      state.confirmDenied();
-      taskMapper.updateTaskStatus(taskId, "RUNNING");
+      if (approved) {
+        state.confirmApproved();
+      } else {
+        state.confirmDenied();
+      }
+      submit(session, state, agentSession);
     }
-    submit(session, state, agentSession);
     return Map.of("taskId", taskId, "approved", approved);
   }
 
   public void cancel(CurrentSession session, String taskId) {
     AgentTaskSession agentSession = requireSession(session, taskId);
-    if (!agentSession.isTerminal()) {
+    synchronized (agentSession) {
+      if (agentSession.isTerminal()) return;
+      taskMapper.finishTask(taskId, "CANCELLED", null, "用户取消任务");
       agentSession.markTerminal();
       Future<?> future = agentSession.future();
-      if (future != null) {
-        future.cancel(true);
-      }
-      taskMapper.finishTask(taskId, "CANCELLED", null, "用户取消任务");
+      if (future != null) future.cancel(true);
+      agentSession.record(EngineEvent.of("error", 0, Map.of("message", "用户取消任务")));
     }
   }
 

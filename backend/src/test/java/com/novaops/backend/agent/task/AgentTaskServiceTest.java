@@ -48,7 +48,10 @@ import com.novaops.backend.common.security.CurrentSession;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -255,6 +258,47 @@ class AgentTaskServiceTest {
     return new AgentTaskService(
         realEngine, registry, authService, taskMapper, auditMapper,
         new ObjectMapper(), Runnable::run);
+  }
+
+  @Test
+  void concurrentConfirmationConsumesTheTokenOnlyOnce() throws Exception {
+    AgentTaskService suspended = pausedService();
+    String taskId = (String) suspended.create(session, "挂起任务").get("taskId");
+    String confirmation = suspended.sessionIfPresent(taskId).state().pendingConfirmationId();
+    var start = new CountDownLatch(1);
+    var executor = Executors.newFixedThreadPool(2);
+    java.util.concurrent.Callable<Boolean> confirm = () -> {
+      start.await();
+      try {
+        suspended.confirm(session, taskId, confirmation, true);
+        return true;
+      } catch (BusinessException ex) {
+        return false;
+      }
+    };
+    try {
+      var first = executor.submit(confirm);
+      var second = executor.submit(confirm);
+      start.countDown();
+      assertTrue(first.get(5, TimeUnit.SECONDS) ^ second.get(5, TimeUnit.SECONDS));
+      verify(taskMapper).updateTaskStatus(taskId, "RUNNING");
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void cancellationClosesTheStreamAndCannotBeFollowedByAConfirmation() {
+    AgentTaskService suspended = pausedService();
+    String taskId = (String) suspended.create(session, "挂起任务").get("taskId");
+    var live = suspended.sessionIfPresent(taskId);
+    String confirmation = live.state().pendingConfirmationId();
+
+    suspended.cancel(session, taskId);
+    assertThrows(BusinessException.class, () -> suspended.confirm(session, taskId, confirmation, true));
+    assertTrue(live.isTerminal());
+    verify(taskMapper).finishTask(taskId, "CANCELLED", null, "用户取消任务");
+    verify(taskMapper, never()).updateTaskStatus(taskId, "RUNNING");
   }
 
   @Test

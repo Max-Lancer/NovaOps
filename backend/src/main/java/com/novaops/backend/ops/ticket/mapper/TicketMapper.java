@@ -47,6 +47,11 @@ public interface TicketMapper {
       @Param("limit") long limit
   );
 
+  long countReported(@Param("userId") String userId);
+
+  List<TicketRecord> queryReported(
+      @Param("userId") String userId, @Param("offset") long offset, @Param("limit") long limit);
+
   void insertTicket(TicketRecord record);
 
   /** 只改标题、描述、优先级和截止时间，不回写状态与负责人。 */

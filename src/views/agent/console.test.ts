@@ -1,6 +1,7 @@
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { cancelTaskApi, createTaskApi, getTaskApi, listTasksApi, streamTaskEvents } from '@/api/agentTask'
 import { advanceAuthSession } from '@/utils/request/token'
@@ -76,8 +77,13 @@ const stubs = {
   'a-empty': { template: '<div class="empty-stub" />' },
 }
 
-const mountConsole = async () => {
-  const wrapper = mount(AgentConsole, { global: { plugins: [createPinia()], stubs } })
+const mountConsole = async (path = '/agent/console') => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/agent/console', name: 'AgentConsole', component: AgentConsole }],
+  })
+  await router.push(path)
+  const wrapper = mount(AgentConsole, { global: { plugins: [createPinia(), router], stubs } })
   await flushPromises()
   return wrapper
 }
@@ -161,6 +167,23 @@ describe('AgentConsole', () => {
     await flushPromises()
 
     expect(wrapper.get('.alert-stub').text()).toContain('已达最大步数上限')
+  })
+
+  it('opens the confirmation for each direct task URL', async () => {
+    const pending = (id: string) => ({
+      task: { id, goal: '处理 ' + id, status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '' },
+      steps: [],
+      pendingConfirmation: { confirmationId: 'confirm-' + id, tool: 'ticket.comment', title: '备注 ' + id, preview: {} },
+    })
+    vi.mocked(getTaskApi).mockResolvedValueOnce(pending('one')).mockResolvedValueOnce(pending('two'))
+    const first = await mountConsole('/agent/console?taskId=one')
+    expect(first.get('.modal-stub').text()).toContain('备注 one')
+    first.unmount()
+    const second = await mountConsole('/agent/console?taskId=two')
+    expect(second.get('.modal-stub').text()).toContain('备注 two')
+    expect(getTaskApi).toHaveBeenNthCalledWith(1, 'one')
+    expect(getTaskApi).toHaveBeenNthCalledWith(2, 'two')
+    second.unmount()
   })
 
   it('restores confirm dialog from pending task detail and re-pulls detail after approval', async () => {
