@@ -230,6 +230,18 @@ class RagEvaluationTest(unittest.TestCase):
         self.assertEqual(run.CORPUS_PATH, paths[-1])
         self.assertNotEqual(report["retrievalCorpus"]["before"], report["retrievalCorpus"]["after"])
 
+    def test_corpus_endpoint_failure_preserves_the_standalone_baseline(self):
+        def unavailable_corpus(base_url, path, token, body=None):
+            if path == run.CORPUS_PATH:
+                raise OSError("corpus scan unavailable")
+            return self.open_fixture(base_url, path, token, body)
+
+        with patch.object(run, "open_request", side_effect=unavailable_corpus):
+            report = run.baseline("http://fixture.invalid", "fixture-token", self.seeds)
+        self.assertEqual("needs_review", report["status"])
+        self.assertEqual({"beforeError": "corpus scan unavailable"}, report["retrievalCorpus"])
+        self.assertEqual(8, score_run(self.seeds, report)["runStatusCounts"]["completed"])
+
     def comparable_runs(self):
         seed_hash = "a" * 64
         reports = []
