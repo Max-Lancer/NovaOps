@@ -1,0 +1,272 @@
+import io
+import json
+import unittest
+from copy import deepcopy
+from email.message import Message
+from unittest.mock import patch
+
+import run
+from score import compare_runs, score_run
+
+
+class RagEvaluationTest(unittest.TestCase):
+    def setUp(self):
+        self.seeds = json.loads(run.SEEDS_PATH.read_text(encoding="utf-8"))
+        self.document_id = self.seeds["source"]["documentId"]
+        self.indexed_hash = self.seeds["source"]["sha256"]
+        self.labels_by_question = {case["question"]: case for case in self.seeds["cases"]}
+        self.index = [
+            {"id": f"{case['id']}-{number}", "content": citation["anchor"]}
+            for case in self.seeds["cases"]
+            for number, citation in enumerate(case["expectedCitations"])
+        ]
+        self.latest_reply = {}
+        self.warmup_id = None
+        self.fallback_enabled = True
+
+    def test_trace_measurements_have_distinct_denominators(self):
+        with patch.object(run, "open_request", side_effect=self.open_fixture):
+            report = run.baseline("http://fixture.invalid", "fixture-token", self.seeds)
+
+        self.assertEqual(self.indexed_hash, report["indexedSourceSha256"])
+        self.assertEqual("partial", report["ragSettingsVerification"]["status"])
+        self.assertTrue(report["ragSettingsVerification"]["settings"]["retrieval"]["originalQueryFallbackEnabled"])
+        summary = score_run(
+            self.seeds, report, {"R01": "correct", "R07": "incorrect", "R09": "correct", "R10": "incorrect"}
+        )
+        self.assertEqual({"completed": 8, "unavailable": 2, "not_run": 0}, summary["runStatusCounts"])
+        metrics = summary["metrics"]
+        self.assert_rate(metrics["routeAccuracy"], 10, 10)
+        self.assert_rate(metrics["recallAnchorRate"], 6, 8)
+        self.assert_rate(metrics["rerankAnchorRetention"], 4, 5)
+        self.assert_rate(metrics["citationAnchorCoverage"], 5, 9)
+        self.assert_rate(metrics["refusalSignalRate"], 1, 1)
+        self.assert_rate(metrics["reviewedAnswerAccuracy"], 1, 2)
+        self.assert_rate(metrics["reviewedRefusalAccuracy"], 1, 1)
+        self.assert_rate(metrics["fallbackAttemptRate"], 1, 9)
+        self.assert_rate(metrics["fallbackCandidateHitRate"], 1, 1)
+        self.assertEqual({"samples": 8, "median": 50.0, "max": 50}, summary["responseLatencyMs"])
+
+        stages = {case["id"]: case["stage"] for case in summary["cases"]}
+        self.assertEqual("unavailable", stages["R02"])
+        self.assertEqual("recall_miss", stages["R03"])
+        self.assertEqual("rerank_loss", stages["R04"])
+        self.assertEqual("answer_or_citation", stages["R05"])
+        self.assertEqual("audit_unavailable", stages["R06"])
+        self.assertEqual("recall_miss", stages["R07"])
+        self.assertEqual("review_answer", stages["R08"])
+        self.assertEqual("review_refusal", stages["R09"])
+        self.assertEqual("unavailable", stages["R10"])
+
+    def test_missing_token_does_not_send_requests_or_predict_zero_accuracy(self):
+        with patch.object(run, "open_request") as request:
+            report = run.baseline("http://fixture.invalid", None, self.seeds)
+        self.assertEqual("blocked", report["status"])
+        self.assertEqual("unvalidated", report["ragSettingsVerification"]["status"])
+        request.assert_not_called()
+        summary = score_run(self.seeds, report)
+        self.assertEqual({"completed": 0, "unavailable": 0, "not_run": 10}, summary["runStatusCounts"])
+        self.assertIsNone(summary["metrics"]["recallAnchorRate"]["rate"])
+
+    def test_changed_live_source_stops_before_sampling_questions(self):
+        self.indexed_hash = "0" * 64
+        with patch.object(run, "open_request", side_effect=self.open_fixture) as request:
+            report = run.baseline("http://fixture.invalid", "fixture-token", self.seeds)
+        self.assertEqual("blocked", report["status"])
+        self.assertIn("SHA-256", report["reason"])
+        self.assertEqual(2, request.call_count)
+
+    def test_missing_live_hash_stops_before_sampling_questions(self):
+        self.indexed_hash = None
+        with patch.object(run, "open_request", side_effect=self.open_fixture) as request:
+            report = run.baseline("http://fixture.invalid", "fixture-token", self.seeds)
+        self.assertEqual("blocked", report["status"])
+        self.assertIn("缺少可核验的 SHA-256", report["reason"])
+        self.assertEqual(2, request.call_count)
+
+    def test_runs_with_an_alternate_document_id_and_preserves_frozen_source(self):
+        frozen_id = self.document_id
+        self.document_id = "doc_restored_on_another_instance"
+        with patch.object(run, "open_request", side_effect=self.open_fixture):
+            report = run.baseline("http://fixture.invalid", "fixture-token", self.seeds, self.document_id)
+        self.assertEqual("needs_review", report["status"])
+        self.assertEqual(self.document_id, report["documentId"])
+        self.assertEqual(frozen_id, self.seeds["source"]["documentId"])
+        check = report["cases"][0]["checks"][0]
+        self.assertTrue(check["retrieved"])
+        self.assertTrue(check["validated"])
+        self.assertTrue(check["cited"])
+
+    def test_comparison_pairs_observed_cases_and_excludes_unavailable_latency(self):
+        baseline, variant, seed_hash = self.comparable_runs()
+        improved = next(case for case in variant["cases"] if case["id"] == "R03")
+        improved["checks"][0].update(retrieved=True, validated=True, cited=True)
+        improved["reply"]["meta"].update(validationStatus="PASSED", validationReason="", elapsedMs=75)
+        variant["cases"] = [
+            {"id": "R10", "status": "not_run"} if case["id"] == "R10" else case
+            for case in variant["cases"]
+        ]
+        compared = compare_runs(self.seeds, baseline, variant, seed_hash)
+        rows = {case["id"]: case for case in compared["cases"]}
+        self.assertEqual("gained", rows["R03"]["anchors"][0]["recalled"]["transition"])
+        self.assertEqual("gained", rows["R03"]["anchors"][0]["cited"]["transition"])
+        self.assertEqual({"baseline": 50, "variant": 75, "delta": 25}, rows["R03"]["responseLatencyMs"])
+        self.assertEqual("unknown", rows["R10"]["refusalSignal"]["transition"])
+        self.assertIsNone(rows["R10"]["responseLatencyMs"])
+        self.assertFalse(rows["R06"]["baselineSettingsVerified"])
+        self.assertFalse(rows["R06"]["variantSettingsVerified"])
+        self.assertEqual("unknown", rows["R06"]["anchors"][0]["cited"]["transition"])
+        self.assertIsNone(rows["R06"]["responseLatencyMs"])
+        self.assertEqual(3, rows["R01"]["baselineEffectiveTopK"])
+        self.assertEqual(3, rows["R01"]["variantEffectiveTopK"])
+        self.assertEqual({"samples": 7, "median": 0}, compared["pairedLatencyDeltaMs"])
+        variant["seedSha256"] = "different"
+        with self.assertRaisesRegex(ValueError, "题集 SHA-256"):
+            compare_runs(self.seeds, baseline, variant, seed_hash)
+        variant.update(seedSha256=seed_hash, indexedSourceSha256="different")
+        with self.assertRaisesRegex(ValueError, "知识原文 SHA-256"):
+            compare_runs(self.seeds, baseline, variant, seed_hash)
+
+    def test_comparison_requires_audited_flag_and_matching_runtime_settings(self):
+        baseline, variant, seed_hash = self.comparable_runs()
+        with self.assertRaisesRegex(ValueError, "实际原问回查开关"):
+            compare_runs(self.seeds, baseline, baseline, seed_hash)
+        missing_audits = deepcopy(variant)
+        for case in missing_audits["cases"]:
+            case.pop("audit", None)
+        with self.assertRaisesRegex(ValueError, "缺少可核验的后端审计配置"):
+            compare_runs(self.seeds, baseline, missing_audits, seed_hash)
+        inconsistent = deepcopy(variant)
+        inconsistent["cases"][0]["audit"]["ragSettings"]["retrieval"]["defaultTopK"] = 7
+        with self.assertRaisesRegex(ValueError, "同次采样中的后端配置不一致"):
+            compare_runs(self.seeds, baseline, inconsistent, seed_hash)
+        for case in variant["cases"]:
+            if case["audit"]:
+                case["audit"]["ragSettings"]["chat"]["model"] = "other-chat-model"
+        with self.assertRaisesRegex(ValueError, "还存在差异：chat"):
+            compare_runs(self.seeds, baseline, variant, seed_hash)
+
+    def test_ordered_chunk_fingerprint_ignores_ids_and_rejects_layout_changes(self):
+        baseline, variant, seed_hash = self.comparable_runs()
+        new_ids = [dict(chunk, id=f"migration_{position}", documentId="migrated")
+                   for position, chunk in enumerate(self.index)]
+        self.assertEqual(baseline["indexedChunkLayoutSha256"], run.chunk_layout_sha256(new_ids))
+        changed_layout = run.chunk_layout_sha256(reversed(new_ids))
+        self.assertNotEqual(baseline["indexedChunkLayoutSha256"], changed_layout)
+        variant["indexedChunkLayoutSha256"] = changed_layout
+        with self.assertRaisesRegex(ValueError, "有序分块 SHA-256"):
+            compare_runs(self.seeds, baseline, variant, seed_hash)
+
+        baseline["indexedChunkLayoutSha256"] = variant["indexedChunkLayoutSha256"] = "unverified"
+        with self.assertRaisesRegex(ValueError, "有序分块 SHA-256"):
+            compare_runs(self.seeds, baseline, variant, seed_hash)
+
+    def comparable_runs(self):
+        seed_hash = "a" * 64
+        reports = []
+        for enabled in (False, True):
+            self.fallback_enabled = enabled
+            with patch.object(run, "open_request", side_effect=self.open_fixture):
+                report = run.baseline("http://fixture.invalid", "fixture-token", self.seeds)
+            report["seedSha256"] = seed_hash
+            reports.append(report)
+        return reports[0], reports[1], seed_hash
+
+    def assert_rate(self, metric, numerator, denominator):
+        self.assertEqual({"numerator": numerator, "denominator": denominator, "rate": numerator / denominator}, metric)
+
+    def open_fixture(self, _base_url, path, token, body=None):
+        self.assertEqual("fixture-token", token)
+        if path == "/api/kb/documents/health":
+            return self.json_response({"qdrantAvailable": True})
+        if path == f"/api/kb/documents/{self.document_id}":
+            return self.json_response({"id": self.document_id, "status": "READY", "contentHash": self.indexed_hash})
+        if path == f"/api/kb/documents/{self.document_id}/chunks":
+            return self.json_response(self.index)
+        if path == "/api/agent/conversations/R06":
+            raise OSError("audit unavailable")
+        if path.startswith("/api/agent/conversations/"):
+            return self.json_response({"messages": [self.latest_reply]})
+
+        self.assertEqual("/api/agent/chat", path)
+        case = self.labels_by_question.get(body["content"])
+        case_id = case["id"] if case else "warmup"
+        conversation_id = case_id
+        if case_id == "warmup":
+            self.warmup_id = conversation_id
+        if case_id == "R08":
+            self.assertEqual(self.warmup_id, body["conversationId"])
+            conversation_id = self.warmup_id
+
+        expected = [
+            {"chunkId": chunk["id"], "documentId": self.document_id,
+             "documentName": self.seeds["source"]["title"], "content": chunk["content"]}
+            for chunk in self.index if chunk["id"].startswith(case_id + "-")
+        ]
+        retrieved = expected
+        if case_id == "R03":
+            retrieved = []
+        elif case_id == "R07":
+            retrieved = expected[:1]
+        validated = [] if case_id in {"R02", "R04"} else retrieved
+        citations = validated
+        if case_id == "R05":
+            citations = [dict(validated[0], chunkId="fabricated-id")]
+
+        validation, reason = {
+            "R02": ("SERVICE_UNAVAILABLE", "retrieval_validator_unavailable"),
+            "R03": ("NO_EVIDENCE", "no_retrieved_chunks"),
+            "R04": ("NO_EVIDENCE", "no_validated_chunks"),
+            "R09": ("NO_EVIDENCE", "no_retrieved_chunks"),
+            "R10": ("FAILED", "answer_or_grounding_model_failure"),
+        }.get(case_id, ("PASSED", "grounding_and_citation_integrity_passed"))
+        answer = case["expectedAnswer"] if case else "科层制"
+        self.latest_reply = {
+            "role": "assistant",
+            "content": answer,
+            "executionJson": json.dumps({
+                "retrievalExecuted": True,
+                "retrievalTrace": {
+                    "originalQueryFallbackAttempted": self.fallback_enabled and case_id == "R01",
+                    "effectiveTopK": 3 if case_id == "R01" else 5,
+                },
+                "ragSettings": {
+                    "version": 1,
+                    "retrieval": {
+                        "originalQueryFallbackEnabled": self.fallback_enabled, "defaultTopK": 5,
+                        "minScore": 0.55, "validationMinScore": 0.5,
+                    },
+                    "chat": {"model": "mock-chat", "providerOrigin": "https://provider.invalid", "temperature": 0.2},
+                    "embedding": {"model": "mock-embed", "providerOrigin": "https://provider.invalid"},
+                    "qdrantCollection": "novaops_kb", "chunkTokens": 600,
+                    "modelMaxAttempts": 2, "sseTimeoutMs": 120000,
+                },
+                "retrievedChunks": retrieved,
+                "validatedChunks": validated,
+            }),
+        }
+        events = [
+            ("route", {"route": "RAG"}),
+            ("delta", {"content": answer}),
+            ("citation", {"citations": citations}),
+            ("meta", {"validationStatus": validation, "validationReason": reason, "elapsedMs": 50}),
+            ("done", {}),
+        ]
+        sse = "".join(
+            f"event:{event}\ndata:{json.dumps(dict(payload, conversationId=conversation_id))}\n\n"
+            for event, payload in events
+        )
+        return self.response(sse, "text/event-stream")
+
+    def json_response(self, data):
+        return self.response(json.dumps({"code": 0, "data": data}), "application/json")
+
+    def response(self, body, mime_type):
+        stream = io.BytesIO(body.encode("utf-8"))
+        stream.headers = Message()
+        stream.headers["Content-Type"] = mime_type
+        return stream
+
+
+if __name__ == "__main__":
+    unittest.main()

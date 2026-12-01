@@ -23,15 +23,24 @@ import com.novaops.backend.agent.model.QueryRoute;
 import com.novaops.backend.agent.model.RouteDecision;
 import com.novaops.backend.agent.model.ValidationStatus;
 import com.novaops.backend.agent.model.WorkflowResult;
+import com.novaops.backend.agent.model.WorkflowResult.RetrievalTrace;
+import com.novaops.backend.agent.service.AgentModelGateway;
 import com.novaops.backend.agent.service.AgentService;
 import com.novaops.backend.agent.service.AgentWorkflowOrchestrator;
+import com.novaops.backend.agent.service.RagAuditSettings;
+import com.novaops.backend.agent.service.RagPipeline;
 import com.novaops.backend.common.security.CurrentSession;
 import com.novaops.backend.common.security.RequestContext;
+import com.novaops.backend.kb.config.KbProperties;
+import com.novaops.backend.kb.service.KbRetrievalService;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.model.openai.autoconfigure.OpenAiChatProperties;
+import org.springframework.ai.model.openai.autoconfigure.OpenAiConnectionProperties;
+import org.springframework.ai.model.openai.autoconfigure.OpenAiEmbeddingProperties;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -72,13 +81,17 @@ class AgentServicePlanSseTest {
             0,
             0,
             ValidationStatus.NO_EVIDENCE,
-            "no_retrieved_chunks"));
+            "no_retrieved_chunks",
+            List.of(),
+            List.of(),
+            new RetrievalTrace("知识库用法", "如何使用当前知识库？", true, 3)));
 
     AgentService service = new AgentService(
         mapper,
         orchestrator,
         new ObjectMapper(),
         Runnable::run,
+        auditSettings(),
         120000);
 
     MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new AgentController(service)).build();
@@ -105,7 +118,20 @@ class AgentServicePlanSseTest {
     assertThat(savedMessages.getAllValues().get(1).getExecutionJson())
         .contains("\"retrievalExecuted\":true")
         .contains("\"retrievedCount\":0")
-        .contains("\"answerModelCalled\":false");
+        .contains("\"answerModelCalled\":false")
+        .contains("\"initialQuery\":\"知识库用法\"")
+        .contains("\"effectiveQuery\":\"如何使用当前知识库？\"")
+        .contains("\"originalQueryFallbackAttempted\":true")
+        .contains("\"effectiveTopK\":3")
+        .contains("\"ragSettings\"")
+        .contains("\"originalQueryFallbackEnabled\":true")
+        .contains("\"defaultTopK\":5")
+        .contains("\"minScore\":0.55")
+        .contains("\"validationMinScore\":0.5")
+        .contains("\"model\":\"qa-chat\"")
+        .contains("\"model\":\"qa-embedding\"")
+        .contains("\"providerOrigin\":\"https://qa.example.test:8443\"")
+        .doesNotContain("do-not-serialize", "api-key-fixture");
   }
 
   @Test
@@ -138,6 +164,7 @@ class AgentServicePlanSseTest {
         orchestrator,
         new ObjectMapper(),
         Runnable::run,
+        auditSettings(),
         120000);
 
     MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new AgentController(service)).build();
@@ -157,5 +184,18 @@ class AgentServicePlanSseTest {
     assertThat(completed.getResponse().getContentAsString(StandardCharsets.UTF_8))
         .doesNotContain("\"action\":\"search_kb\"")
         .doesNotContain("\"action\":\"validate\"");
+  }
+
+  private static RagAuditSettings auditSettings() {
+    var pipeline = new RagPipeline(
+        mock(KbRetrievalService.class), mock(AgentModelGateway.class), 5, 0.55, 0.5, true);
+    var chat = new OpenAiChatProperties();
+    chat.getOptions().setModel("qa-chat");
+    var embedding = new OpenAiEmbeddingProperties();
+    embedding.getOptions().setModel("qa-embedding");
+    var connection = new OpenAiConnectionProperties();
+    connection.setApiKey("api-key-fixture");
+    connection.setBaseUrl("https://do-not-serialize@qa.example.test:8443/path?token=do-not-serialize");
+    return new RagAuditSettings(pipeline, chat, embedding, connection, new KbProperties(), 2, 120000);
   }
 }
