@@ -261,6 +261,40 @@ def comparison_settings(baseline, variant):
     return summaries
 
 
+def verified_corpus(report, config, run_name):
+    snapshots = report.get("retrievalCorpus")
+    before = snapshots.get("before") if isinstance(snapshots, dict) else None
+    after = snapshots.get("after") if isinstance(snapshots, dict) else None
+    for snapshot in (before, after):
+        if (
+            not isinstance(snapshot, dict)
+            or type(snapshot.get("version")) is not int
+            or snapshot["version"] != 1
+            or snapshot.get("collection") != config["settings"]["qdrantCollection"]
+            or type(snapshot.get("pointCount")) is not int
+            or snapshot["pointCount"] < 1
+            or not isinstance(snapshot.get("sha256"), str)
+            or not fullmatch(r"[0-9a-f]{64}", snapshot["sha256"])
+        ):
+            raise ValueError(f"{run_name} 报告缺少采样前后可核验的 Qdrant 完整语料指纹。")
+    if before != after:
+        raise ValueError(f"{run_name} 报告的 Qdrant 完整语料在采样期间发生变化。")
+    return before
+
+
+def initial_retrieval_inputs(sample):
+    audit = sample.get("audit") or {}
+    trace = audit.get("retrievalTrace")
+    if audit.get("route") != "RAG" or audit.get("retrievalExecuted") is not True or not isinstance(trace, dict):
+        return None
+    query, top_k = trace.get("initialQuery"), trace.get("effectiveTopK")
+    document_filter = audit.get("documentFilter")
+    if (not isinstance(query, str) or not query.strip() or not isinstance(document_filter, str)
+            or type(top_k) is not int or top_k < 1):
+        return None
+    return {"initialQuery": query, "documentFilter": document_filter, "effectiveTopK": top_k}
+
+
 def compare_runs(seeds, baseline, variant, seed_hash):
     for report in (baseline, variant):
         if report.get("seedSha256") != seed_hash:
@@ -275,6 +309,10 @@ def compare_runs(seeds, baseline, variant, seed_hash):
     baseline_cases = score_run(seeds, baseline)["cases"]
     variant_cases = score_run(seeds, variant)["cases"]
     baseline_config, variant_config = comparison_settings(baseline, variant)
+    baseline_corpus = verified_corpus(baseline, baseline_config, "baseline")
+    variant_corpus = verified_corpus(variant, variant_config, "variant")
+    if baseline_corpus != variant_corpus:
+        raise ValueError("两次采样的 Qdrant 完整语料指纹不一致。")
     baseline_verified = set(baseline_config["verifiedCaseIds"])
     variant_verified = set(variant_config["verifiedCaseIds"])
     baseline_samples = {sample["id"]: sample for sample in baseline["cases"]}
@@ -283,11 +321,25 @@ def compare_runs(seeds, baseline, variant, seed_hash):
     evidence_transitions = {field: Counter() for field in evidence_fields}
     refusal_transitions = Counter()
     latency_deltas = []
+    pair_status_counts = Counter()
     cases = []
     for label, before, after in zip(seeds["cases"], baseline_cases, variant_cases):
         case_id = label["id"]
-        baseline_observed = before if before["runStatus"] == "completed" and case_id in baseline_verified else {}
-        variant_observed = after if after["runStatus"] == "completed" and case_id in variant_verified else {}
+        baseline_inputs = initial_retrieval_inputs(baseline_samples.get(case_id, {}))
+        variant_inputs = initial_retrieval_inputs(variant_samples.get(case_id, {}))
+        if before["runStatus"] != "completed" or after["runStatus"] != "completed":
+            pair_status = "case_unavailable"
+        elif case_id not in baseline_verified or case_id not in variant_verified:
+            pair_status = "settings_unverified"
+        elif baseline_inputs is None or variant_inputs is None:
+            pair_status = "retrieval_inputs_unverified"
+        elif baseline_inputs != variant_inputs:
+            pair_status = "retrieval_inputs_mismatch"
+        else:
+            pair_status = "paired"
+        pair_status_counts[pair_status] += 1
+        baseline_observed = before if pair_status == "paired" else {}
+        variant_observed = after if pair_status == "paired" else {}
         baseline_anchors = {anchor["anchor"]: anchor for anchor in baseline_observed.get("anchors", [])}
         variant_anchors = {anchor["anchor"]: anchor for anchor in variant_observed.get("anchors", [])}
         paired_anchors = []
@@ -316,17 +368,15 @@ def compare_runs(seeds, baseline, variant, seed_hash):
             latency = {"baseline": baseline_ms, "variant": variant_ms, "delta": variant_ms - baseline_ms}
             latency_deltas.append(latency["delta"])
 
-        effective_top_k = []
-        for samples, verified in ((baseline_samples, baseline_verified), (variant_samples, variant_verified)):
-            sample = samples.get(case_id, {}) if case_id in verified else {}
-            trace = (sample.get("audit") or {}).get("retrievalTrace") or {}
-            effective_top_k.append(trace.get("effectiveTopK"))
         cases.append({
             "id": case_id,
+            "pairStatus": pair_status,
             "baselineSettingsVerified": case_id in baseline_verified,
             "variantSettingsVerified": case_id in variant_verified,
-            "baselineEffectiveTopK": effective_top_k[0],
-            "variantEffectiveTopK": effective_top_k[1],
+            "baselineRetrievalInputs": baseline_inputs,
+            "variantRetrievalInputs": variant_inputs,
+            "baselineEffectiveTopK": (baseline_inputs or {}).get("effectiveTopK"),
+            "variantEffectiveTopK": (variant_inputs or {}).get("effectiveTopK"),
             "baselineRunStatus": before["runStatus"],
             "variantRunStatus": after["runStatus"],
             "baselineStage": before["stage"],
@@ -343,6 +393,8 @@ def compare_runs(seeds, baseline, variant, seed_hash):
             "baseline": baseline.get("indexedSourceSha256"), "variant": variant.get("indexedSourceSha256"),
         },
         "indexedChunkLayoutSha256": layout,
+        "retrievalCorpusFingerprint": baseline_corpus,
+        "pairStatusCounts": dict(sorted(pair_status_counts.items())),
         "ragSettingsVerification": {"baseline": baseline_config, "variant": variant_config},
         "anchorTransitions": {field: dict(sorted(counts.items())) for field, counts in evidence_transitions.items()},
         "refusalSignalTransitions": dict(sorted(refusal_transitions.items())),

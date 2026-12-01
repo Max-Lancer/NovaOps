@@ -23,12 +23,17 @@ class RagEvaluationTest(unittest.TestCase):
         self.latest_reply = {}
         self.warmup_id = None
         self.fallback_enabled = True
+        self.corpus = {
+            "version": 1, "collection": "novaops_kb",
+            "pointCount": len(self.index) + 1, "sha256": "c" * 64,
+        }
 
     def test_trace_measurements_have_distinct_denominators(self):
         with patch.object(run, "open_request", side_effect=self.open_fixture):
             report = run.baseline("http://fixture.invalid", "fixture-token", self.seeds)
 
         self.assertEqual(self.indexed_hash, report["indexedSourceSha256"])
+        self.assertEqual({"before": self.corpus, "after": self.corpus}, report["retrievalCorpus"])
         self.assertEqual("partial", report["ragSettingsVerification"]["status"])
         self.assertTrue(report["ragSettingsVerification"]["settings"]["retrieval"]["originalQueryFallbackEnabled"])
         summary = score_run(
@@ -161,6 +166,70 @@ class RagEvaluationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "有序分块 SHA-256"):
             compare_runs(self.seeds, baseline, variant, seed_hash)
 
+    def test_comparison_excludes_different_or_missing_retrieval_inputs(self):
+        baseline, variant, seed_hash = self.comparable_runs()
+        after = {case["id"]: case for case in variant["cases"]}
+        after["R01"]["audit"]["retrievalTrace"]["initialQuery"] = "different query"
+        after["R03"]["audit"]["documentFilter"] = "other document"
+        after["R05"]["audit"]["retrievalTrace"]["effectiveTopK"] = 8
+        after["R08"]["audit"]["retrievalTrace"].pop("initialQuery")
+        after["R09"]["audit"].pop("documentFilter")
+        compared = compare_runs(self.seeds, baseline, variant, seed_hash)
+        rows = {case["id"]: case for case in compared["cases"]}
+        for case_id in ("R01", "R03", "R05", "R08", "R09"):
+            row = rows[case_id]
+            self.assertEqual(
+                "retrieval_inputs_mismatch" if case_id in ("R01", "R03", "R05")
+                else "retrieval_inputs_unverified", row["pairStatus"],
+            )
+            self.assertIsNone(row["responseLatencyMs"])
+            for anchor in row["anchors"]:
+                self.assertEqual("unknown", anchor["recalled"]["transition"])
+                self.assertEqual("unknown", anchor["cited"]["transition"])
+        self.assertEqual("unknown", rows["R09"]["refusalSignal"]["transition"])
+        self.assertEqual(8, rows["R05"]["variantEffectiveTopK"])
+        self.assertEqual("paired", rows["R07"]["pairStatus"])
+        self.assertEqual(2, compared["pairedLatencyDeltaMs"]["samples"])
+
+    def test_comparison_rejects_changed_missing_or_unstable_corpus(self):
+        baseline, variant, seed_hash = self.comparable_runs()
+        changed = deepcopy(variant)
+        for snapshot in changed["retrievalCorpus"].values():
+            snapshot.update(sha256="d" * 64)
+        with self.assertRaisesRegex(ValueError, "完整语料指纹不一致"):
+            compare_runs(self.seeds, baseline, changed, seed_hash)
+        unstable = deepcopy(variant)
+        unstable["retrievalCorpus"]["after"].update(pointCount=123)
+        with self.assertRaisesRegex(ValueError, "采样期间发生变化"):
+            compare_runs(self.seeds, baseline, unstable, seed_hash)
+        missing = deepcopy(variant)
+        missing["retrievalCorpus"].pop("after")
+        with self.assertRaisesRegex(ValueError, "缺少采样前后可核验"):
+            compare_runs(self.seeds, baseline, missing, seed_hash)
+        wrong_collection = deepcopy(variant)
+        for snapshot in wrong_collection["retrievalCorpus"].values():
+            snapshot.update(collection="other_kb")
+        with self.assertRaisesRegex(ValueError, "缺少采样前后可核验"):
+            compare_runs(self.seeds, baseline, wrong_collection, seed_hash)
+
+    def test_corpus_is_checked_before_and_after_questions(self):
+        snapshots = [
+            self.json_response(self.corpus),
+            self.json_response(dict(self.corpus, sha256="d" * 64)),
+        ]
+
+        def changing_fixture(base_url, path, token, body=None):
+            if path == run.CORPUS_PATH:
+                return snapshots.pop(0)
+            return self.open_fixture(base_url, path, token, body)
+
+        with patch.object(run, "open_request", side_effect=changing_fixture) as request:
+            report = run.baseline("http://fixture.invalid", "fixture-token", self.seeds)
+        paths = [call.args[1] for call in request.call_args_list]
+        self.assertLess(paths.index(run.CORPUS_PATH), paths.index("/api/agent/chat"))
+        self.assertEqual(run.CORPUS_PATH, paths[-1])
+        self.assertNotEqual(report["retrievalCorpus"]["before"], report["retrievalCorpus"]["after"])
+
     def comparable_runs(self):
         seed_hash = "a" * 64
         reports = []
@@ -179,6 +248,8 @@ class RagEvaluationTest(unittest.TestCase):
         self.assertEqual("fixture-token", token)
         if path == "/api/kb/documents/health":
             return self.json_response({"qdrantAvailable": True})
+        if path == run.CORPUS_PATH:
+            return self.json_response(self.corpus)
         if path == f"/api/kb/documents/{self.document_id}":
             return self.json_response({"id": self.document_id, "status": "READY", "contentHash": self.indexed_hash})
         if path == f"/api/kb/documents/{self.document_id}/chunks":
@@ -225,8 +296,11 @@ class RagEvaluationTest(unittest.TestCase):
             "role": "assistant",
             "content": answer,
             "executionJson": json.dumps({
+                "route": "RAG",
+                "documentFilter": "",
                 "retrievalExecuted": True,
                 "retrievalTrace": {
+                    "initialQuery": body["content"],
                     "originalQueryFallbackAttempted": self.fallback_enabled and case_id == "R01",
                     "effectiveTopK": 3 if case_id == "R01" else 5,
                 },
