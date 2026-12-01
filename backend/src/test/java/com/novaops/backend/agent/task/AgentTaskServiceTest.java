@@ -45,6 +45,7 @@ import com.novaops.backend.auth.dto.MenuDataResponse;
 import com.novaops.backend.auth.service.AuthService;
 import com.novaops.backend.common.exception.BusinessException;
 import com.novaops.backend.common.security.CurrentSession;
+import com.novaops.backend.ops.ticket.service.TicketService;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +79,9 @@ class AgentTaskServiceTest {
   @Mock
   private AgentAuditMapper auditMapper;
 
+  @Mock
+  private TicketService ticketService;
+
   private AgentTaskService service;
   private final CurrentSession session = new CurrentSession("user-1", "alice", "Alice");
 
@@ -86,11 +90,19 @@ class AgentTaskServiceTest {
     //直接执行器：引擎在 create 调用线程内同步跑完，便于断言
     service = new AgentTaskService(
         engine, toolRegistry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), Runnable::run);
+        new ObjectMapper(), ticketService, Runnable::run);
     MenuDataResponse menu = new MenuDataResponse();
     menu.setPermissions(List.of("agent:task"));
     lenient().when(authService.menu(any())).thenReturn(menu);
     lenient().when(toolRegistry.toolsFor(any())).thenReturn(List.of());
+  }
+
+  @Test
+  void diagnosisDoesNotCreateATaskWhenTicketAccessIsDenied() {
+    when(ticketService.detail(session, "foreign-ticket"))
+        .thenThrow(new BusinessException(403, "无权访问"));
+    assertThrows(BusinessException.class, () -> service.createDiagnosis(session, "foreign-ticket"));
+    verify(taskMapper, never()).insertTask(any());
   }
 
   @Test
@@ -172,7 +184,7 @@ class AgentTaskServiceTest {
     };
     AgentTaskService rejectingService = new AgentTaskService(
         engine, toolRegistry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), rejectingExecutor);
+        new ObjectMapper(), ticketService, rejectingExecutor);
 
     assertThrows(BusinessException.class, () -> rejectingService.create(session, "巡检"));
 
@@ -257,7 +269,7 @@ class AgentTaskServiceTest {
         Runnable::run, new ObjectMapper());
     return new AgentTaskService(
         realEngine, registry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), Runnable::run);
+        new ObjectMapper(), ticketService, Runnable::run);
   }
 
   @Test
@@ -379,7 +391,7 @@ class AgentTaskServiceTest {
         Runnable::run, new ObjectMapper());
     AgentTaskService service2 = new AgentTaskService(
         realEngine, registry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), Runnable::run);
+        new ObjectMapper(), ticketService, Runnable::run);
 
     service2.create(session, "带时间戳任务");
 

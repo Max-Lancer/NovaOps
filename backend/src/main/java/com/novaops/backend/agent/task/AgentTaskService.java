@@ -6,6 +6,9 @@ import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolRegistry;
 import com.novaops.backend.agent.engine.model.EngineEvent;
 import com.novaops.backend.agent.engine.model.EngineState;
+import com.novaops.backend.agent.engine.model.PlannedStep;
+import com.novaops.backend.agent.engine.model.TicketDiagnosis;
+import com.novaops.backend.ops.ticket.service.TicketService;
 import com.novaops.backend.agent.task.mapper.AgentAuditMapper;
 import com.novaops.backend.agent.task.mapper.AgentTaskMapper;
 import com.novaops.backend.agent.task.model.AgentAuditRecord;
@@ -17,6 +20,7 @@ import com.novaops.backend.auth.service.AuthService;
 import com.novaops.backend.common.exception.BusinessException;
 import com.novaops.backend.common.security.CurrentSession;
 import com.novaops.backend.common.util.IdGenerator;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +53,7 @@ public class AgentTaskService {
   private final AgentAuditMapper auditMapper;
   private final ObjectMapper objectMapper;
   private final Executor taskExecutor;
+  private final TicketService ticketService;
   private final Map<String, AgentTaskSession> sessions = new ConcurrentHashMap<>();
   private final TaskReportCitationValidator citationValidator = new TaskReportCitationValidator();
 
@@ -59,6 +64,7 @@ public class AgentTaskService {
       AgentTaskMapper taskMapper,
       AgentAuditMapper auditMapper,
       ObjectMapper objectMapper,
+      TicketService ticketService,
       @Qualifier("agentTaskExecutor") Executor taskExecutor) {
     this.engine = engine;
     this.toolRegistry = toolRegistry;
@@ -66,16 +72,46 @@ public class AgentTaskService {
     this.taskMapper = taskMapper;
     this.auditMapper = auditMapper;
     this.objectMapper = objectMapper;
+    this.ticketService = ticketService;
     this.taskExecutor = taskExecutor;
   }
 
   public Map<String, Object> create(CurrentSession session, String goal) {
     Set<String> permissions = Set.copyOf(authService.menu(session).getPermissions());
-    EngineState state = new EngineState(
-        IdGenerator.randomId("task"),
-        goal,
+    return start(session, new EngineState(IdGenerator.randomId("task"), goal,
+        new ToolContext(session.getUserId(), session.getUsername(), permissions), toolRegistry.toolsFor(permissions)));
+  }
+
+  public Map<String, Object> createDiagnosis(CurrentSession session, String ticketId) {
+    var ticket = ticketService.detail(session, ticketId);
+    Set<String> permissions = Set.copyOf(authService.menu(session).getPermissions());
+    var tools = toolRegistry.toolsFor(permissions).stream()
+        .filter(tool -> Set.of("ticket.detail", "asset.detail", "kb.search", "ticket.comment").contains(tool.name()))
+        .toList();
+    var allowed = tools.stream().map(tool -> tool.name()).collect(java.util.stream.Collectors.toSet());
+    if (!allowed.contains("ticket.detail")) {
+      throw new BusinessException(403, "无权读取工单进行诊断");
+    }
+    List<PlannedStep> reads = new ArrayList<>();
+    reads.add(new PlannedStep(1, "ticket.detail", Map.of("ticketId", ticketId), "读取当前工单"));
+    if (allowed.contains("asset.detail") && ticket.getAssetIds() != null) {
+      for (String assetId : ticket.getAssetIds().stream().distinct().limit(2).toList()) {
+        reads.add(new PlannedStep(reads.size() + 1, "asset.detail", Map.of("assetId", assetId), "读取工单关联资产"));
+      }
+    }
+    if (allowed.contains("kb.search")) {
+      reads.add(new PlannedStep(reads.size() + 1, "kb.search",
+          Map.of("query", ticket.getTitle(), "topK", 3), "检索相关处置资料"));
+    }
+    String goal = "诊断工单 " + ticketId + "。报告分为已知事实、排查建议、待核实信息。"
+        + "仅使用工具返回的证据，缺少资料时如实标明；处置备注必须由用户确认。";
+    return start(session, new EngineState(IdGenerator.randomId("task"), goal,
         new ToolContext(session.getUserId(), session.getUsername(), permissions),
-        toolRegistry.toolsFor(permissions));
+        tools, new TicketDiagnosis(ticketId, reads)));
+  }
+
+  private Map<String, Object> start(CurrentSession session, EngineState state) {
+    String goal = state.goal();
     AgentTaskSession agentSession = new AgentTaskSession(state.taskId(), state);
 
     evictOldSessions();

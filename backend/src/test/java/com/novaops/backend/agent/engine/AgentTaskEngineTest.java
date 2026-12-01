@@ -14,6 +14,7 @@ import com.novaops.backend.agent.engine.model.EngineState;
 import com.novaops.backend.agent.engine.model.PlannedStep;
 import com.novaops.backend.agent.engine.model.StepOutcome;
 import com.novaops.backend.agent.engine.model.TaskPlan;
+import com.novaops.backend.agent.engine.model.TicketDiagnosis;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -147,6 +148,52 @@ class AgentTaskEngineTest {
       summarizeRequests.add(history);
       return summaries.isEmpty() ? "默认总结" : summaries.poll();
     }
+  }
+
+  @AgentTool(name = "ticket.detail", title = "工单详情", description = "read")
+  static class DiagnosisReadTool extends EchoTool {}
+
+  @AgentTool(name = "ticket.comment", title = "工单备注", description = "write", category = AgentToolCategory.WRITE)
+  static class DiagnosisNoteTool implements AgentToolExecutor {
+    final List<String> writes = new ArrayList<>();
+
+    @Override
+    public ToolResult execute(ToolContext ctx, Map<String, Object> args, boolean confirmed) {
+      if (!confirmed) return ToolResult.needsConfirmation(args);
+      writes.add(String.valueOf(args.get("ticketId")));
+      return ToolResult.ok(args);
+    }
+
+    @Override
+    public ToolSchema inputSchema() { return ToolSchema.object(); }
+  }
+
+  @Test
+  void diagnosisReadsThePinnedTicketAndIgnoresOtherWrites() {
+    var gateway = new ScriptedGateway();
+    gateway.replans.add(TaskPlan.of(List.of(
+        new PlannedStep(1, "ticket.close", Map.of("ticketId", "T-A"), ""),
+        new PlannedStep(2, "ticket.comment", Map.of("ticketId", "T-B", "content", "wrong"), ""),
+        new PlannedStep(3, "ticket.comment", Map.of("ticketId", "T-A", "content", "correct"), ""),
+        new PlannedStep(4, "ticket.comment", Map.of("ticketId", "T-A", "content", "duplicate"), ""))));
+    var note = new DiagnosisNoteTool();
+    var registry = new ToolRegistry(List.of(new DiagnosisReadTool(), note));
+    var engine = new AgentTaskEngine(registry, gateway, config(6, 1, 1000, 0), null, new ObjectMapper());
+    var state = new EngineState("task-d", "诊断工单 T-A", new ToolContext("u", "tester", Set.of()),
+        registry.toolsFor(Set.of()), new TicketDiagnosis("T-A", List.of(
+            new PlannedStep(1, "ticket.detail", Map.of("ticketId", "T-A"), ""))));
+    var events = new ArrayList<EngineEvent>();
+
+    engine.run(state, events::add);
+    assertEquals(0, gateway.planCalls);
+    assertTrue(note.writes.isEmpty());
+    var pending = events.stream().filter(event -> event.type().equals("confirm_required")).findFirst().orElseThrow();
+    assertEquals(Map.of("ticketId", "T-A", "content", "correct"), pending.payload().get("preview"));
+
+    state.confirmApproved();
+    engine.run(state, events::add);
+    assertEquals(List.of("T-A"), note.writes);
+    assertEquals(1, gateway.replanCalls);
   }
 
   // ---------- 测试助手 ----------

@@ -4,6 +4,7 @@ import type {
 } from '@/api/agentTask'
 import { mockSseResponse, type MockSseWriter } from './agentMockSse'
 import { createTicketComment, getTicketDetail } from './ticketDb'
+import { getAssetDetail } from './assetDb'
 
 interface MockTask {
   owner: string
@@ -11,6 +12,8 @@ interface MockTask {
   steps: AgentTaskStepDto[]
   audits: AgentTaskAuditDto[]
   evidence: AgentTaskEvidenceDto[]
+  diagnosisTicketId?: string
+  diagnosisReport?: string
   pending?: AgentTaskPendingConfirmation
   stream?: MockSseWriter
 }
@@ -23,11 +26,12 @@ const updateStatus = (task: MockTask, status: string) => {
   task.record.updatedAt = new Date().toISOString()
 }
 
-export const createMockTask = (owner: string, goal: string) => {
+export const createMockTask = (owner: string, goal: string, diagnosisTicketId?: string) => {
   const id = crypto.randomUUID()
   const createdAt = new Date().toISOString()
   tasks.set(id, {
     owner,
+    diagnosisTicketId,
     record: { id, goal, status: 'CREATED', createdAt, updatedAt: createdAt },
     steps: [], audits: [], evidence: [],
   })
@@ -97,7 +101,48 @@ const finishTask = (task: MockTask, summary: string) => {
   task.stream?.close()
 }
 
-export const openMockTaskStream = (task: MockTask, canComment: boolean) => {
+const prepareDiagnosis = (task: MockTask, writer: MockSseWriter, canComment: boolean, permissions: string[]) => {
+  const ticket = getTicketDetail(task.diagnosisTicketId || '')
+  if (!ticket) {
+    finishTask(task, '未找到要诊断的工单。')
+    return
+  }
+  const assets = permissions.includes('asset:view')
+    ? ticket.assetIds.slice(0, 2).flatMap((id) => getAssetDetail(id) ?? []) : []
+  const guide = permissions.includes('kb:view') && /VPN/iu.test(ticket.title + ticket.description)
+    ? { documentName: 'VPN 故障排查手册（演示）', content: '先记录断连时间和客户端错误码，并核对网关连通性。' }
+    : undefined
+  const plan = [{ tool: 'ticket.detail', title: '查看工单' },
+    ...assets.map(() => ({ tool: 'asset.detail', title: '查看关联资产' })),
+    ...(guide ? [{ tool: 'kb.search', title: '检索处理资料' }] : []),
+  ]
+  writer.send('plan', { steps: plan.map((step, index) => ({ ...step, seq: index + 1 })), at: Date.now() })
+  recordTool(task, 'ticket.detail', '查看工单', { ticketId: ticket.id },
+    { id: ticket.id, title: ticket.title, status: ticket.status })
+  for (const asset of assets) {
+    recordTool(task, 'asset.detail', '查看关联资产', { assetId: asset.id },
+      { id: asset.id, name: asset.name, status: asset.status })
+  }
+  if (guide) recordTool(task, 'kb.search', '检索处理资料', { query: ticket.title }, { chunks: [guide] })
+  task.diagnosisReport = [
+    '### 已知事实', ticket.title,
+    '### 排查建议', guide?.content || '暂未找到足够资料。',
+    '### 待核实信息', '实际开始时间、发生频率和已尝试的步骤。',
+  ].join('\n\n')
+  if (!canComment || !guide) {
+    finishTask(task, task.diagnosisReport)
+    return
+  }
+  const args = { ticketId: ticket.id, content: guide.content }
+  task.pending = {
+    confirmationId: crypto.randomUUID(), tool: 'ticket.comment', title: '添加处置备注',
+    args, preview: { ...args, title: ticket.title },
+  }
+  updateStatus(task, 'AWAITING_CONFIRM')
+  writer.send('confirm_required', { ...task.pending, at: Date.now() })
+}
+
+export const openMockTaskStream = (task: MockTask, canComment: boolean, permissions: string[]) => {
   if (task.record.status !== 'CREATED') return undefined
   updateStatus(task, 'RUNNING')
 
@@ -108,6 +153,10 @@ export const openMockTaskStream = (task: MockTask, canComment: boolean) => {
   const offerConfirmation = Boolean(wantsComment && ticketId && note && canComment)
   return mockSseResponse((writer) => {
     task.stream = writer
+    if (task.diagnosisTicketId) {
+      prepareDiagnosis(task, writer, canComment, permissions)
+      return () => { task.stream = undefined }
+    }
     const plan = [{ seq: 1, tool: 'ticket.detail', title: '查看工单', why: '核对工单编号和当前状态' }]
     if (offerConfirmation) {
       plan.push({ seq: 2, tool: 'ticket.comment', title: '添加工单备注', why: '预览备注并等待人工确认' })
@@ -161,10 +210,10 @@ export const confirmMockTask = (task: MockTask, confirmationId: string, approved
       return true
     }
     recordTool(task, 'ticket.comment', '添加工单备注', { ticketId, content }, { ticketId, commentId: comment.id }, true)
-    finishTask(task, `已将确认的备注写入工单 ${ticketId}。`)
+    finishTask(task, (task.diagnosisReport ? task.diagnosisReport + '\n\n' : '') + '已将确认的备注写入工单 ' + ticketId + '。')
   } else {
     addAudit(task, 'ticket.comment', { ticketId }, { approved: false }, true, false)
-    finishTask(task, `已拒绝为工单 ${ticketId} 添加备注。`)
+    finishTask(task, (task.diagnosisReport ? task.diagnosisReport + '\n\n' : '') + '已拒绝为工单 ' + ticketId + ' 添加备注。')
   }
   return true
 }
