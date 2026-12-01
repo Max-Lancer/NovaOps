@@ -30,8 +30,8 @@ public class KbController {
   @GetMapping("/health") @RequirePermission("kb:view") public ApiResponse<java.util.Map<String,Object>> health(){return ApiResponse.success(java.util.Map.of("qdrantAvailable",qdrant.healthy()));}
   @GetMapping("/corpus-fingerprint")
   @RequirePermission("kb:edit")
-  public ApiResponse<QdrantVectorGateway.CorpusFingerprint> corpusFingerprint() {
-    return ApiResponse.success(qdrant.corpusFingerprint());
+  public ApiResponse<QdrantVectorGateway.CorpusFingerprint> corpusFingerprint(@RequestParam String documentId) {
+    return ApiResponse.success(qdrant.corpusFingerprint(documentId));
   }
 
   @PostMapping public ApiResponse<KbDocumentRecord> upload(@RequestParam(required=false) String title,@RequestPart("file") MultipartFile file){return ApiResponse.success(service.upload(RequestContext.getRequired(),title,file),"文件已上传，正在解析");}

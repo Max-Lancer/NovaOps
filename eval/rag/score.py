@@ -269,7 +269,7 @@ def verified_corpus(report, config, run_name):
         if (
             not isinstance(snapshot, dict)
             or type(snapshot.get("version")) is not int
-            or snapshot["version"] != 2
+            or snapshot["version"] != 3
             or snapshot.get("collection") != config["settings"]["qdrantCollection"]
             or type(snapshot.get("pointCount")) is not int
             or snapshot["pointCount"] < 1
@@ -277,6 +277,14 @@ def verified_corpus(report, config, run_name):
             or not fullmatch(r"[0-9a-f]{64}", snapshot["sha256"])
         ):
             raise ValueError(f"{run_name} 报告缺少采样前后可核验的 Qdrant 完整语料指纹。")
+        selected_count = report.get("indexedSourcePointCount")
+        binding = report.get("indexedSourceChunkBindingSha256")
+        if (type(selected_count) is not int or selected_count < 1
+                or type(snapshot.get("selectedPointCount")) is not int
+                or snapshot["selectedPointCount"] != selected_count
+                or not isinstance(binding, str) or not fullmatch(r"[0-9a-f]{64}", binding)
+                or snapshot.get("selectedChunkBindingSha256") != binding):
+            raise ValueError(f"{run_name} 报告的源文档 SQL 分块与 Qdrant 分块 ID 或正文不一致。")
         config_hash = snapshot.get("searchConfigSha256")
         if not isinstance(config_hash, str) or not fullmatch(r"[0-9a-f]{64}", config_hash):
             raise ValueError(f"{run_name} 报告缺少采样前后可核验的 Qdrant 集合检索配置指纹。")
@@ -284,7 +292,12 @@ def verified_corpus(report, config, run_name):
         raise ValueError(f"{run_name} 报告的 Qdrant 集合检索配置在采样期间发生变化。")
     if before != after:
         raise ValueError(f"{run_name} 报告的 Qdrant 完整语料在采样期间发生变化。")
-    return before
+    return {field: before[field] for field in ("version", "collection", "pointCount", "sha256", "searchConfigSha256")}
+
+
+def fallback_activation(sample):
+    trace = (sample.get("audit") or {}).get("retrievalTrace") or {}
+    return trace.get("originalQueryFallbackAttempted")
 
 
 def initial_retrieval_inputs(sample):
@@ -329,6 +342,7 @@ def compare_runs(seeds, baseline, variant, seed_hash):
     refusal_transitions = Counter()
     latency_deltas = []
     pair_status_counts = Counter()
+    fallback_status_counts = Counter()
     cases = []
     for label, before, after in zip(seeds["cases"], baseline_cases, variant_cases):
         case_id = label["id"]
@@ -345,6 +359,21 @@ def compare_runs(seeds, baseline, variant, seed_hash):
         else:
             pair_status = "paired"
         pair_status_counts[pair_status] += 1
+        baseline_sample = baseline_samples.get(case_id, {})
+        baseline_attempted = fallback_activation(baseline_sample)
+        variant_attempted = fallback_activation(variant_samples.get(case_id, {}))
+        baseline_candidates = (baseline_sample.get("audit") or {}).get("retrievedChunks")
+        if pair_status != "paired" or baseline_attempted is not False or type(variant_attempted) is not bool:
+            fallback_status = "unverified"
+        elif not variant_attempted:
+            fallback_status = "not_activated"
+        elif not isinstance(baseline_candidates, list):
+            fallback_status = "unverified"
+        elif baseline_candidates:
+            fallback_status = "initial_candidates_mismatch"
+        else:
+            fallback_status = "activated"
+        fallback_status_counts[fallback_status] += 1
         baseline_observed = before if pair_status == "paired" else {}
         variant_observed = after if pair_status == "paired" else {}
         baseline_anchors = {anchor["anchor"]: anchor for anchor in baseline_observed.get("anchors", [])}
@@ -358,7 +387,8 @@ def compare_runs(seeds, baseline, variant, seed_hash):
                     baseline_anchors.get(anchor, {}).get(field),
                     variant_anchors.get(anchor, {}).get(field),
                 )
-                evidence_transitions[field][pair[field]["transition"]] += 1
+                if fallback_status == "activated":
+                    evidence_transitions[field][pair[field]["transition"]] += 1
             paired_anchors.append(pair)
 
         refusal = None
@@ -366,18 +396,21 @@ def compare_runs(seeds, baseline, variant, seed_hash):
             refusal = paired_boolean(
                 baseline_observed.get("refusalSignal"), variant_observed.get("refusalSignal")
             )
-            refusal_transitions[refusal["transition"]] += 1
+            if fallback_status == "activated":
+                refusal_transitions[refusal["transition"]] += 1
 
         latency = None
         baseline_ms = baseline_observed.get("responseLatencyMs")
         variant_ms = variant_observed.get("responseLatencyMs")
         if baseline_ms is not None and variant_ms is not None:
             latency = {"baseline": baseline_ms, "variant": variant_ms, "delta": variant_ms - baseline_ms}
-            latency_deltas.append(latency["delta"])
+            if fallback_status == "activated":
+                latency_deltas.append(latency["delta"])
 
         cases.append({
             "id": case_id,
             "pairStatus": pair_status,
+            "fallbackPairStatus": fallback_status,
             "baselineSettingsVerified": case_id in baseline_verified,
             "variantSettingsVerified": case_id in variant_verified,
             "baselineRetrievalInputs": baseline_inputs,
@@ -402,6 +435,7 @@ def compare_runs(seeds, baseline, variant, seed_hash):
         "indexedChunkLayoutSha256": layout,
         "retrievalCorpusFingerprint": baseline_corpus,
         "pairStatusCounts": dict(sorted(pair_status_counts.items())),
+        "fallbackPairStatusCounts": dict(sorted(fallback_status_counts.items())),
         "ragSettingsVerification": {"baseline": baseline_config, "variant": variant_config},
         "anchorTransitions": {field: dict(sorted(counts.items())) for field, counts in evidence_transitions.items()},
         "refusalSignalTransitions": dict(sorted(refusal_transitions.items())),

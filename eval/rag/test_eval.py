@@ -24,8 +24,9 @@ class RagEvaluationTest(unittest.TestCase):
         self.warmup_id = None
         self.fallback_enabled = True
         self.corpus = {
-            "version": 2, "collection": "novaops_kb",
+            "version": 3, "collection": "novaops_kb",
             "pointCount": len(self.index) + 1, "sha256": "c" * 64, "searchConfigSha256": "e" * 64,
+            "selectedPointCount": len(self.index), "selectedChunkBindingSha256": run.chunk_binding_sha256(self.index),
         }
 
     def test_trace_measurements_have_distinct_denominators(self):
@@ -106,6 +107,7 @@ class RagEvaluationTest(unittest.TestCase):
         baseline, variant, seed_hash = self.comparable_runs()
         improved = next(case for case in variant["cases"] if case["id"] == "R03")
         improved["checks"][0].update(retrieved=True, validated=True, cited=True)
+        improved["audit"]["retrievalTrace"]["originalQueryFallbackAttempted"] = True
         improved["reply"]["meta"].update(validationStatus="PASSED", validationReason="", elapsedMs=75)
         variant["cases"] = [
             {"id": "R10", "status": "not_run"} if case["id"] == "R10" else case
@@ -124,7 +126,7 @@ class RagEvaluationTest(unittest.TestCase):
         self.assertIsNone(rows["R06"]["responseLatencyMs"])
         self.assertEqual(3, rows["R01"]["baselineEffectiveTopK"])
         self.assertEqual(3, rows["R01"]["variantEffectiveTopK"])
-        self.assertEqual({"samples": 7, "median": 0}, compared["pairedLatencyDeltaMs"])
+        self.assertEqual({"samples": 2, "median": 12.5}, compared["pairedLatencyDeltaMs"])
         variant["seedSha256"] = "different"
         with self.assertRaisesRegex(ValueError, "题集 SHA-256"):
             compare_runs(self.seeds, baseline, variant, seed_hash)
@@ -189,7 +191,40 @@ class RagEvaluationTest(unittest.TestCase):
         self.assertEqual("unknown", rows["R09"]["refusalSignal"]["transition"])
         self.assertEqual(8, rows["R05"]["variantEffectiveTopK"])
         self.assertEqual("paired", rows["R07"]["pairStatus"])
-        self.assertEqual(2, compared["pairedLatencyDeltaMs"]["samples"])
+        self.assertEqual(0, compared["pairedLatencyDeltaMs"]["samples"])
+
+    def test_untreated_pairs_stay_visible_but_do_not_enter_fallback_aggregates(self):
+        baseline, variant, seed_hash = self.comparable_runs()
+        untreated = next(case for case in variant["cases"] if case["id"] == "R03")
+        untreated["checks"][0].update(retrieved=True, validated=True, cited=True)
+        untreated["reply"]["meta"].update(validationStatus="PASSED", validationReason="", elapsedMs=75)
+        compared = compare_runs(self.seeds, baseline, variant, seed_hash)
+        row = next(row for row in compared["cases"] if row["id"] == "R03")
+        self.assertEqual("not_activated", row["fallbackPairStatus"])
+        self.assertEqual("gained", row["anchors"][0]["cited"]["transition"])
+        self.assertEqual({"gained": 1}, compared["anchorTransitions"]["cited"])
+        self.assertEqual({"samples": 1, "median": 0}, compared["pairedLatencyDeltaMs"])
+        self.assertEqual(1, compared["fallbackPairStatusCounts"]["activated"])
+
+        baseline_r01 = next(case for case in baseline["cases"] if case["id"] == "R01")
+        baseline_r01["audit"]["retrievedChunks"] = [{"chunkId": "another-candidate"}]
+        compared = compare_runs(self.seeds, baseline, variant, seed_hash)
+        self.assertEqual(1, compared["fallbackPairStatusCounts"]["initial_candidates_mismatch"])
+        self.assertEqual({"samples": 0, "median": None}, compared["pairedLatencyDeltaMs"])
+
+    def test_comparison_requires_seed_bindings_but_allows_ids_to_differ_between_runs(self):
+        baseline, variant, seed_hash = self.comparable_runs()
+        migrated_index = [dict(chunk, id="migrated-" + chunk["id"]) for chunk in self.index]
+        variant["documentId"] = "migrated"
+        variant["indexedSourceChunkBindingSha256"] = run.chunk_binding_sha256(migrated_index)
+        with self.assertRaisesRegex(ValueError, "SQL 分块与 Qdrant 分块"):
+            compare_runs(self.seeds, baseline, variant, seed_hash)
+        for snapshot in variant["retrievalCorpus"].values():
+            snapshot["selectedChunkBindingSha256"] = variant["indexedSourceChunkBindingSha256"]
+        compare_runs(self.seeds, baseline, variant, seed_hash)
+        variant["retrievalCorpus"]["after"]["selectedPointCount"] = 0
+        with self.assertRaisesRegex(ValueError, "SQL 分块与 Qdrant 分块"):
+            compare_runs(self.seeds, baseline, variant, seed_hash)
 
     def test_comparison_rejects_changed_missing_or_unstable_corpus(self):
         baseline, variant, seed_hash = self.comparable_runs()
@@ -233,20 +268,20 @@ class RagEvaluationTest(unittest.TestCase):
         ]
 
         def changing_fixture(base_url, path, token, body=None):
-            if path == run.CORPUS_PATH:
+            if path == self.corpus_path():
                 return snapshots.pop(0)
             return self.open_fixture(base_url, path, token, body)
 
         with patch.object(run, "open_request", side_effect=changing_fixture) as request:
             report = run.baseline("http://fixture.invalid", "fixture-token", self.seeds)
         paths = [call.args[1] for call in request.call_args_list]
-        self.assertLess(paths.index(run.CORPUS_PATH), paths.index("/api/agent/chat"))
-        self.assertEqual(run.CORPUS_PATH, paths[-1])
+        self.assertLess(paths.index(self.corpus_path()), paths.index("/api/agent/chat"))
+        self.assertEqual(self.corpus_path(), paths[-1])
         self.assertNotEqual(report["retrievalCorpus"]["before"], report["retrievalCorpus"]["after"])
 
     def test_corpus_endpoint_failure_preserves_the_standalone_baseline(self):
         def unavailable_corpus(base_url, path, token, body=None):
-            if path == run.CORPUS_PATH:
+            if path == self.corpus_path():
                 raise OSError("corpus scan unavailable")
             return self.open_fixture(base_url, path, token, body)
 
@@ -274,7 +309,7 @@ class RagEvaluationTest(unittest.TestCase):
         self.assertEqual("fixture-token", token)
         if path == "/api/kb/documents/health":
             return self.json_response({"qdrantAvailable": True})
-        if path == run.CORPUS_PATH:
+        if path == self.corpus_path():
             return self.json_response(self.corpus)
         if path == f"/api/kb/documents/{self.document_id}":
             return self.json_response({"id": self.document_id, "status": "READY", "contentHash": self.indexed_hash})
@@ -301,7 +336,7 @@ class RagEvaluationTest(unittest.TestCase):
             for chunk in self.index if chunk["id"].startswith(case_id + "-")
         ]
         retrieved = expected
-        if case_id == "R03":
+        if case_id == "R03" or (case_id == "R01" and not self.fallback_enabled):
             retrieved = []
         elif case_id == "R07":
             retrieved = expected[:1]
@@ -317,6 +352,8 @@ class RagEvaluationTest(unittest.TestCase):
             "R09": ("NO_EVIDENCE", "no_retrieved_chunks"),
             "R10": ("FAILED", "answer_or_grounding_model_failure"),
         }.get(case_id, ("PASSED", "grounding_and_citation_integrity_passed"))
+        if case_id == "R01" and not self.fallback_enabled:
+            validation, reason = "NO_EVIDENCE", "no_retrieved_chunks"
         answer = case["expectedAnswer"] if case else "科层制"
         self.latest_reply = {
             "role": "assistant",
@@ -357,6 +394,9 @@ class RagEvaluationTest(unittest.TestCase):
             for event, payload in events
         )
         return self.response(sse, "text/event-stream")
+
+    def corpus_path(self):
+        return run.CORPUS_PATH + "?documentId=" + self.document_id
 
     def json_response(self, data):
         return self.response(json.dumps({"code": 0, "data": data}), "application/json")

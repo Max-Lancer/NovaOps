@@ -29,7 +29,8 @@ public class QdrantVectorGateway {
   }
 
   public record CorpusFingerprint(
-      int version, String collection, int pointCount, String sha256, String searchConfigSha256) {
+      int version, String collection, int pointCount, String sha256, String searchConfigSha256,
+      int selectedPointCount, String selectedChunkBindingSha256) {
   }
 
   private static final int SCROLL_PAGE_SIZE = 128;
@@ -146,17 +147,18 @@ public class QdrantVectorGateway {
     return result;
   }
 
-  public CorpusFingerprint corpusFingerprint() {
+  public CorpusFingerprint corpusFingerprint(String selectedDocumentId) {
     String collection = properties.getQdrantCollection();
     String searchConfigSha256 = searchConfigFingerprint(collection);
     Map<String, List<String>> documents = new HashMap<>();
+    List<String> selectedBindings = new ArrayList<>();
     Set<JsonNode> offsets = new HashSet<>();
     JsonNode offset = null;
     int pointCount = 0;
     do {
       Map<String, Object> request = new HashMap<>();
       request.put("limit", SCROLL_PAGE_SIZE);
-      request.put("with_payload", List.of("documentId", "documentName", "content"));
+      request.put("with_payload", List.of("documentId", "documentName", "content", "chunkId"));
       request.put("with_vector", true);
       if (offset != null) {
         request.put("offset", offset);
@@ -184,6 +186,13 @@ public class QdrantVectorGateway {
         }
         String pointHash = sha256(objectMapper.createArrayNode().add(title).add(content).add(vector).toString());
         documents.computeIfAbsent(documentId.textValue(), ignored -> new ArrayList<>()).add(pointHash);
+        if (selectedDocumentId.equals(documentId.textValue())) {
+          JsonNode chunkId = payload.path("chunkId");
+          if (!chunkId.isTextual() || chunkId.textValue().isBlank()) {
+            throw new IllegalStateException("Qdrant 源文档分块缺少 chunkId");
+          }
+          selectedBindings.add(sha256(chunkId.textValue() + '\0' + content.textValue()));
+        }
         pointCount++;
       }
       offset = page.get("next_page_offset");
@@ -200,7 +209,8 @@ public class QdrantVectorGateway {
         .map(hashes -> sha256(String.join("", hashes.stream().sorted().toList())))
         .sorted()
         .toList();
-    return new CorpusFingerprint(2, collection, pointCount, sha256(String.join("", documentHashes)), searchConfigSha256);
+    return new CorpusFingerprint(3, collection, pointCount, sha256(String.join("", documentHashes)),
+        searchConfigSha256, selectedBindings.size(), sha256(String.join("", selectedBindings.stream().sorted().toList())));
   }
 
   private String searchConfigFingerprint(String collection) {
