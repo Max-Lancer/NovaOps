@@ -25,6 +25,12 @@
     <if test="endDate != null">
       and t.created_at <![CDATA[<=]]> #{endDate}
     </if>
+    <if test="deadline != null">
+      and t.status != 'done' and t.due_date <![CDATA[<]]> #{deadline.until}
+      <if test="deadline.from != null">
+        and t.due_date <![CDATA[>=]]> #{deadline.from}
+      </if>
+    </if>
   </sql>
 
   <select id="countTickets" resultType="long">
@@ -46,7 +52,10 @@
     left join sys_user cl on cl.id = t.claimant_id
     left join sys_user c on c.id = t.creator_id
     <include refid="ticketFilters" />
-    order by t.updated_at desc
+    <choose>
+      <when test="deadline != null">order by t.due_date asc, t.id asc</when>
+      <otherwise>order by t.updated_at desc, t.id desc</otherwise>
+    </choose>
     limit #{limit} offset #{offset}
   </select>
 

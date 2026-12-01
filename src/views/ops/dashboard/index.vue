@@ -265,21 +265,29 @@ const initCharts = async () => {
   renderCharts()
 }
 
+let metricsRequest = 0
 const fetchMetrics = async () => {
+  const request = ++metricsRequest
   if (!canViewTickets.value) {
     metrics.value = null
+    loading.value = false
     return
   }
   const [start, end] = rangeValue.value
   loading.value = true
   try {
-    metrics.value = await getDashboardMetricsApi({
+    const next = await getDashboardMetricsApi({
       startDate: start.toISOString(),
       endDate: end.toISOString(),
     })
+    if (request === metricsRequest && canViewTickets.value) {
+      metrics.value = next
+      await initCharts()
+    }
+  } catch {
+    // The request layer shows the failure; keep the last snapshot and its timestamp.
   } finally {
-    loading.value = false
-    await initCharts()
+    if (request === metricsRequest) loading.value = false
   }
 }
 
@@ -310,6 +318,7 @@ onActivated(() => {
 })
 
 onBeforeUnmount(() => {
+  metricsRequest++
   window.removeEventListener('resize', resizeAllCharts)
   chartResizeObserver?.disconnect()
   trendChart.value?.dispose()
@@ -341,6 +350,18 @@ onBeforeUnmount(() => {
           <a-button :icon="h(ReloadOutlined)" :loading="loading" @click="fetchMetrics">刷新</a-button>
         </a-space>
       </div>
+    </a-card>
+
+    <a-card v-if="canViewTickets && metrics?.deadlineQueue" title="当前待办" :bordered="false">
+      <p>统计全部未完成工单。基准时间 {{ dayjs(metrics.deadlineQueue.asOf).format('YYYY-MM-DD HH:mm') }}</p>
+      <a-space wrap>
+        <RouterLink :to="{ path: '/ops/ticket/list', query: { deadline: 'due-soon', deadlineAsOf: metrics.deadlineQueue.asOf } }">
+          24 小时内到期（{{ metrics.deadlineQueue.dueSoon }}）
+        </RouterLink>
+        <RouterLink :to="{ path: '/ops/ticket/list', query: { deadline: 'overdue', deadlineAsOf: metrics.deadlineQueue.asOf } }">
+          已逾期（{{ metrics.deadlineQueue.overdue }}）
+        </RouterLink>
+      </a-space>
     </a-card>
 
     <a-row :gutter="[12, 12]" class="overview-row">

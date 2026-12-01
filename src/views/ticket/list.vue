@@ -5,7 +5,7 @@ import dayjs from 'dayjs'
 import { message, Modal } from 'ant-design-vue'
 import type { CheckboxOptionType, TableProps } from 'ant-design-vue'
 import { DownOutlined, SettingOutlined } from '@ant-design/icons-vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import ProTable from '@/components/pro-table/index.vue'
 import { getUserOptionsApi } from '@/api/auth'
 import {
@@ -30,8 +30,9 @@ defineOptions({
 })
 
 const router = useRouter()
+const route = useRoute()
 const COLUMN_STORAGE_KEY = 'novaops_ticket_columns'
-const DEFAULT_VISIBLE_COLUMNS = ['id', 'title', 'status', 'priority', 'assigneeName', 'creatorName', 'updatedAt']
+const DEFAULT_VISIBLE_COLUMNS = ['id', 'title', 'status', 'priority', 'assigneeName', 'creatorName', 'updatedAt', 'dueDate']
 
 const loading = ref(false)
 const tableData = ref<TicketListItemDto[]>([])
@@ -44,6 +45,8 @@ const searchForm = reactive<{
   priority?: TicketPriority
   keyword: string
   dateRange: [Dayjs, Dayjs] | null
+  deadline?: TicketListQueryDto['deadline']
+  deadlineAsOf?: string
 }>({
   status: undefined,
   priority: undefined,
@@ -140,6 +143,7 @@ watch(
 )
 
 const allColumns = [
+  { title: '截止时间', dataIndex: 'dueDate', key: 'dueDate', width: 174 },
   { title: '工单号', dataIndex: 'id', key: 'id', width: 140 },
   { title: '标题', dataIndex: 'title', key: 'title', ellipsis: true, width: 240 },
   { title: '状态', dataIndex: 'status', key: 'status', width: 100 },
@@ -163,7 +167,7 @@ const columnOptions = computed<CheckboxOptionType[]>(() =>
 const tableColumns = computed<TableProps['columns']>(() =>
   allColumns.filter((column) => {
     const key = String(column.key || '')
-    return key === 'actions' || visibleColumnKeys.value.includes(key)
+    return key === 'actions' || (key === 'dueDate' && Boolean(searchForm.deadline)) || visibleColumnKeys.value.includes(key)
   })
 )
 
@@ -174,6 +178,8 @@ const buildQuery = (): TicketListQueryDto => {
     status: searchForm.status,
     priority: searchForm.priority,
     keyword: searchForm.keyword.trim() || undefined,
+    deadline: searchForm.deadline,
+    deadlineAsOf: searchForm.deadline ? searchForm.deadlineAsOf : undefined,
   }
   if (searchForm.dateRange) {
     params.startDate = searchForm.dateRange[0].startOf('day').toISOString()
@@ -182,20 +188,75 @@ const buildQuery = (): TicketListQueryDto => {
   return params
 }
 
+let listRequest = 0
 const fetchTickets = async () => {
+  const request = ++listRequest
   loading.value = true
   try {
     const data = await getTicketListApi(buildQuery())
+    if (request !== listRequest) return
     tableData.value = data.list
     total.value = data.total
+  } catch {
+    if (request === listRequest) {
+      tableData.value = []
+      total.value = 0
+    }
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
 }
 
+const queryText = (key: string) => {
+  const value = route.query[key]
+  return typeof value === 'string' ? value : undefined
+}
+const positive = (value: string | undefined, fallback: number) => {
+  const number = Number(value)
+  return Number.isSafeInteger(number) && number > 0 ? number : fallback
+}
+const syncFromRoute = () => {
+  const status = queryText('status')
+  const priority = queryText('priority')
+  const deadline = queryText('deadline')
+  const start = queryText('startDate')
+  const end = queryText('endDate')
+  searchForm.status = status && Object.prototype.hasOwnProperty.call(statusTextMap, status) ? status as TicketStatus : undefined
+  searchForm.priority = priority && Object.prototype.hasOwnProperty.call(priorityTextMap, priority) ? priority as TicketPriority : undefined
+  searchForm.keyword = queryText('keyword') ?? ''
+  searchForm.deadline = deadline === 'due-soon' || deadline === 'overdue' ? deadline : undefined
+  searchForm.deadlineAsOf = searchForm.deadline ? queryText('deadlineAsOf') : undefined
+  searchForm.dateRange = start && end && dayjs(start).isValid() && dayjs(end).isValid() ? [dayjs(start), dayjs(end)] : null
+  page.value = positive(queryText('page'), 1)
+  pageSize.value = Math.min(positive(queryText('pageSize'), 10), 100)
+}
+const syncToRoute = async () => {
+  const filters = buildQuery()
+  const query = {
+    ...filters,
+    page: filters.page === 1 ? undefined : String(filters.page),
+    pageSize: filters.pageSize === 10 ? undefined : String(filters.pageSize),
+  }
+  if (router.resolve({ query }).fullPath === route.fullPath) {
+    await fetchTickets()
+  } else {
+    await router.push({ query })
+  }
+}
+
+watch(() => route.fullPath, () => {
+  if (!route.path.endsWith('/ticket/list')) {
+    listRequest++
+    loading.value = false
+    return
+  }
+  syncFromRoute()
+  void fetchTickets()
+}, { immediate: true })
+
 const searchTickets = async () => {
   page.value = 1
-  await fetchTickets()
+  await syncToRoute()
 }
 
 const resetFilters = async () => {
@@ -203,8 +264,10 @@ const resetFilters = async () => {
   searchForm.priority = undefined
   searchForm.keyword = ''
   searchForm.dateRange = null
+  searchForm.deadline = undefined
+  searchForm.deadlineAsOf = undefined
   page.value = 1
-  await fetchTickets()
+  await syncToRoute()
 }
 
 const goDetail = (id: string) => {
@@ -213,13 +276,13 @@ const goDetail = (id: string) => {
 
 const handlePageChange = async (value: number) => {
   page.value = value
-  await fetchTickets()
+  await syncToRoute()
 }
 
 const handlePageSizeChange = async (value: number) => {
   pageSize.value = value
   page.value = 1
-  await fetchTickets()
+  await syncToRoute()
 }
 
 const exportCsv = () => {
@@ -377,12 +440,9 @@ const handleCreateAssetInput = (event: Event) => {
 }
 
 onMounted(() => {
-  void Promise.all([
-    fetchTickets(),
-    getUserOptionsApi().then((users) => {
-      assigneeUsers.value = users
-    }),
-  ])
+  void getUserOptionsApi().then((users) => {
+    assigneeUsers.value = users
+  }).catch(() => {})
 })
 </script>
 
@@ -453,6 +513,17 @@ onMounted(() => {
             </a-col>
           </a-row>
 
+          <a-form-item label="到期状态">
+            <a-select
+              v-model:value="searchForm.deadline"
+              allow-clear
+              placeholder="全部工单"
+              style="width: 180px;"
+              :options="[{ label: '24 小时内到期', value: 'due-soon' }, { label: '已逾期', value: 'overdue' }]"
+              @change="searchForm.deadlineAsOf = undefined"
+            />
+          </a-form-item>
+
           <div class="filter-actions-bar">
             <a-space>
               <a-button type="primary" @click="searchTickets">查询</a-button>
@@ -476,7 +547,10 @@ onMounted(() => {
       </template>
 
       <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'title'">
+        <template v-if="column.key === 'dueDate'">
+          {{ record.dueDate ? dayjs(record.dueDate).format('YYYY-MM-DD HH:mm') : '—' }}
+        </template>
+        <template v-else-if="column.key === 'title'">
           <a class="ticket-link" @click="goDetail((record as TicketListItemDto).id)">
             {{ (record as TicketListItemDto).title }}
           </a>
