@@ -4,10 +4,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.novaops.backend.kb.config.KbProperties;
 import com.novaops.backend.kb.dto.RetrievalChunk;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.http.MediaType;
@@ -20,6 +24,11 @@ public class QdrantVectorGateway {
 
   public record VectorPoint(String id, String content, Map<String, Object> payload) {
   }
+
+  public record CorpusFingerprint(int version, String collection, int pointCount, String sha256) {
+  }
+
+  private static final int SCROLL_PAGE_SIZE = 128;
 
   // embedding 与写入都分批：大文档会切出数千 chunk，
   // 一次性提交必然触发远端接口限制或超时，失败后还得整体重试
@@ -131,6 +140,66 @@ public class QdrantVectorGateway {
       result.add(new RetrievalChunk(payload.path("chunkId").asText(), payload.path("documentId").asText(), payload.path("documentName").asText(), payload.path("content").asText(), hit.path("score").asDouble()));
     }
     return result;
+  }
+
+  public CorpusFingerprint corpusFingerprint() {
+    String collection = properties.getQdrantCollection();
+    Map<String, List<String>> documents = new HashMap<>();
+    Set<JsonNode> offsets = new HashSet<>();
+    JsonNode offset = null;
+    int pointCount = 0;
+    do {
+      Map<String, Object> request = new HashMap<>();
+      request.put("limit", SCROLL_PAGE_SIZE);
+      request.put("with_payload", List.of("documentId", "documentName", "content"));
+      request.put("with_vector", true);
+      if (offset != null) {
+        request.put("offset", offset);
+      }
+      JsonNode root = client.post()
+          .uri("/collections/{collection}/points/scroll", collection)
+          .contentType(MediaType.APPLICATION_JSON)
+          .body(request)
+          .retrieve()
+          .body(JsonNode.class);
+      JsonNode page = root == null ? null : root.path("result");
+      if (page == null || !page.path("points").isArray()) {
+        throw new IllegalStateException("Qdrant 未返回有效的语料分页");
+      }
+
+      for (JsonNode point : page.path("points")) {
+        JsonNode payload = point.path("payload");
+        JsonNode documentId = payload.path("documentId");
+        JsonNode title = payload.path("documentName");
+        JsonNode content = payload.path("content");
+        JsonNode vector = point.path("vector");
+        if (!documentId.isTextual() || documentId.textValue().isBlank()
+            || !title.isTextual() || !content.isTextual() || !vector.isArray() || vector.isEmpty()) {
+          throw new IllegalStateException("Qdrant 分块缺少文档、正文或向量信息");
+        }
+        String pointHash = sha256(objectMapper.createArrayNode().add(title).add(content).add(vector).toString());
+        documents.computeIfAbsent(documentId.textValue(), ignored -> new ArrayList<>()).add(pointHash);
+        pointCount++;
+      }
+      offset = page.get("next_page_offset");
+      if (offset != null && offset.isNull()) {
+        offset = null;
+      }
+      if (offset != null && (!(offset.isTextual() || offset.isIntegralNumber()) || !offsets.add(offset))) {
+        throw new IllegalStateException("Qdrant 语料分页游标无效或重复");
+      }
+    } while (offset != null);
+
+    // 保留文档分组和重复分块的数量，忽略采样间重新生成的点 ID 与文档 ID。
+    List<String> documentHashes = documents.values().stream()
+        .map(hashes -> sha256(String.join("", hashes.stream().sorted().toList())))
+        .sorted()
+        .toList();
+    return new CorpusFingerprint(1, collection, pointCount, sha256(String.join("", documentHashes)));
+  }
+
+  private static String sha256(String value) {
+    return HexFormat.of().formatHex(KbFileStorage.sha256().digest(value.getBytes(StandardCharsets.UTF_8)));
   }
 
   private void ensureCollection(int dimensions) {

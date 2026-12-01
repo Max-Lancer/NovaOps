@@ -12,6 +12,7 @@ from score import compare_runs, run_settings, score_run
 
 
 SEEDS_PATH = Path(__file__).with_name("seeds.json")
+CORPUS_PATH = "/api/kb/documents/corpus-fingerprint"
 OPENER = build_opener(ProxyHandler({}))
 
 
@@ -47,7 +48,8 @@ def open_request(base_url, path, token, body=None):
     request = Request(base_url + path, data=data, headers=headers)
     if token:
         request.add_unredirected_header("Authorization", "Bearer " + token)
-    return OPENER.open(request, timeout=130 if body is not None else 6)
+    timeout = 130 if body is not None or path == CORPUS_PATH else 6
+    return OPENER.open(request, timeout=timeout)
 
 
 def get_data(base_url, path, token):
@@ -212,12 +214,23 @@ def baseline(base_url, token, seeds, document_id=None):
         report["ragSettingsVerification"] = run_settings(report)
         return report
 
+    corpus = report["retrievalCorpus"] = {}
+    try:
+        corpus["before"] = get_data(base_url, CORPUS_PATH, token)
+    except (OSError, ValueError) as error:
+        corpus["beforeError"] = str(error)
+
     results = []
     for case in cases:
         try:
             results.append(evaluate_case(base_url, token, document_id, indexed, case))
         except (OSError, ValueError) as error:
             results.append({"id": case["id"], "status": "unavailable", "error": str(error)})
+    if "before" in corpus:
+        try:
+            corpus["after"] = get_data(base_url, CORPUS_PATH, token)
+        except (OSError, ValueError) as error:
+            corpus["afterError"] = str(error)
     report.update({"status": "needs_review", "cases": results})
     report["ragSettingsVerification"] = run_settings(report)
     return report
