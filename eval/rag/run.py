@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
 from score import compare_runs, run_settings, score_run
@@ -48,7 +48,7 @@ def open_request(base_url, path, token, body=None):
     request = Request(base_url + path, data=data, headers=headers)
     if token:
         request.add_unredirected_header("Authorization", "Bearer " + token)
-    timeout = 130 if body is not None or path == CORPUS_PATH else 6
+    timeout = 130 if body is not None or path.startswith(CORPUS_PATH + "?") else 6
     return OPENER.open(request, timeout=timeout)
 
 
@@ -116,6 +116,14 @@ def chunk_layout_sha256(indexed):
     # 分块 API 按 chunk_index 排序。只保留原始正文和边界，迁库后生成的 ID 不影响对照。
     layout = json.dumps([chunk["content"] for chunk in indexed], ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(layout.encode("utf-8")).hexdigest()
+
+
+def chunk_binding_sha256(indexed):
+    pairs = [
+        hashlib.sha256((chunk["id"] + "\0" + chunk["content"]).encode("utf-8")).hexdigest()
+        for chunk in indexed
+    ]
+    return hashlib.sha256("".join(sorted(pairs)).encode("ascii")).hexdigest()
 
 
 def collect_audit(base_url, token, reply):
@@ -205,6 +213,8 @@ def baseline(base_url, token, seeds, document_id=None):
         if not indexed:
             raise ValueError("当前知识库未返回冻结题集源文档的可用分块。")
         report["indexedChunkLayoutSha256"] = chunk_layout_sha256(indexed)
+        report["indexedSourcePointCount"] = len(indexed)
+        report["indexedSourceChunkBindingSha256"] = chunk_binding_sha256(indexed)
     except (OSError, ValueError) as error:
         report.update({
             "status": "blocked",
@@ -215,8 +225,9 @@ def baseline(base_url, token, seeds, document_id=None):
         return report
 
     corpus = report["retrievalCorpus"] = {}
+    corpus_path = CORPUS_PATH + "?" + urlencode({"documentId": document_id})
     try:
-        corpus["before"] = get_data(base_url, CORPUS_PATH, token)
+        corpus["before"] = get_data(base_url, corpus_path, token)
     except (OSError, ValueError) as error:
         corpus["beforeError"] = str(error)
 
@@ -228,7 +239,7 @@ def baseline(base_url, token, seeds, document_id=None):
             results.append({"id": case["id"], "status": "unavailable", "error": str(error)})
     if "before" in corpus:
         try:
-            corpus["after"] = get_data(base_url, CORPUS_PATH, token)
+            corpus["after"] = get_data(base_url, corpus_path, token)
         except (OSError, ValueError) as error:
             corpus["afterError"] = str(error)
     report.update({"status": "needs_review", "cases": results})
