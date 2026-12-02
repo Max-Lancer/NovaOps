@@ -39,7 +39,7 @@ class RagPipelineTest {
   void setUp() {
     retriever = Mockito.mock(KbRetrievalService.class);
     gateway = Mockito.mock(AgentModelGateway.class);
-    pipeline = new RagPipeline(retriever, gateway, 5, 0.55, 0.5);
+    pipeline = new RagPipeline(retriever, gateway, 5, 0.55, new RagEvidenceSelector(gateway, 0.5));
     route = new RouteDecision(QueryRoute.RAG, "具体知识问题");
     chunk = new RetrievalChunk("chunk-12", "doc-1", "Guide.md", "pnpm add vue-element-plus-x", 0.86);
     when(gateway.rewrite(anyString(), anyList())).thenAnswer(invocation -> invocation.getArgument(0));

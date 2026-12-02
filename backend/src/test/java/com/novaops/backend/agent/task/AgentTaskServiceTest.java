@@ -2,6 +2,7 @@ package com.novaops.backend.agent.task;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -45,10 +46,12 @@ import com.novaops.backend.auth.dto.MenuDataResponse;
 import com.novaops.backend.auth.service.AuthService;
 import com.novaops.backend.common.exception.BusinessException;
 import com.novaops.backend.common.security.CurrentSession;
+import com.novaops.backend.ops.ticket.dto.TicketDetailResponse;
 import com.novaops.backend.ops.ticket.service.TicketService;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -95,6 +98,47 @@ class AgentTaskServiceTest {
     menu.setPermissions(List.of("agent:task"));
     lenient().when(authService.menu(any())).thenReturn(menu);
     lenient().when(toolRegistry.toolsFor(any())).thenReturn(List.of());
+  }
+
+  @Test
+  void diagnosisQueryIncludesDescriptionTokensAndHandlesBlankDescription() {
+    assertEquals("远程接入失败 VPN 客户端 E806 R-210",
+        AgentTaskService.diagnosisQuery(" 远程接入失败 ", "\n VPN 客户端\u3000E806\tR-210 "));
+    assertEquals("远程接入失败", AgentTaskService.diagnosisQuery(" 远程接入失败 ", "\r\n "));
+    assertEquals("远程接入失败", AgentTaskService.diagnosisQuery("远程接入失败", null));
+  }
+
+  @Test
+  void diagnosisQueryBoundsTitleAndDescriptionWithoutSplittingCharacters() {
+    String title = "网".repeat(199) + "😀";
+    String description = "接".repeat(799) + "😀";
+    assertEquals(title + " " + description,
+        AgentTaskService.diagnosisQuery(title + "忽略", description + "忽略"));
+  }
+
+  @Test
+  void onlyDiagnosisEnablesEvidenceValidationAndPlansTheDescriptionQuery() {
+    var permissions = Set.of("agent:task", "ticket:view", "kb:view");
+    var menu = new MenuDataResponse();
+    menu.setPermissions(List.copyOf(permissions));
+    when(authService.menu(session)).thenReturn(menu);
+    when(toolRegistry.toolsFor(permissions)).thenReturn(List.of(
+        new ToolDescriptor("ticket.detail", "工单详情", "", "ticket:view", AgentToolCategory.READ, Map.of()),
+        new ToolDescriptor("kb.search", "知识库检索", "", "kb:view", AgentToolCategory.READ, Map.of())));
+    var ticket = new TicketDetailResponse();
+    ticket.setTitle("远程接入失败");
+    ticket.setDescription("VPN 客户端出现 E806");
+    when(ticketService.detail(session, "T-A")).thenReturn(ticket);
+
+    var diagnosis = service.createDiagnosis(session, "T-A");
+    var generic = service.create(session, "搜索手册");
+
+    var diagnosisState = service.sessionIfPresent((String) diagnosis.get("taskId")).state();
+    var genericState = service.sessionIfPresent((String) generic.get("taskId")).state();
+    assertTrue(diagnosisState.ctx().requireRelevantKnowledge());
+    assertTrue(diagnosisState.diagnosis().reads().stream().anyMatch(step -> "kb.search".equals(step.tool())
+        && Map.of("query", "远程接入失败 VPN 客户端出现 E806", "topK", 3).equals(step.args())));
+    assertFalse(genericState.ctx().requireRelevantKnowledge());
   }
 
   @Test

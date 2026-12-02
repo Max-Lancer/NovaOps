@@ -77,20 +77,23 @@ const addAudit = (task: MockTask, tool: string, args: Record<string, unknown>, r
   })
 }
 
-const recordTool = (task: MockTask, tool: string, title: string, args: Record<string, unknown>, result: Record<string, unknown>, confirmed = false) => {
+const recordTool = (task: MockTask, tool: string, title: string, args: Record<string, unknown>, result: Record<string, unknown> | string, confirmed = false) => {
   const at = Date.now()
   const seq = task.steps.length + 1
-  const payload = JSON.stringify(result)
+  const payload = typeof result === 'string' ? result : JSON.stringify(result)
   task.steps.push({
     id: crypto.randomUUID(), seq, kind: 'tool', toolName: tool, status: 'DONE',
     argsJson: JSON.stringify(args), observationJson: JSON.stringify({ observation: payload, at }),
     createdAt: new Date(at).toISOString(),
   })
-  const evidence = { id: crypto.randomUUID(), taskId: task.record.id, seq, toolName: tool, observationJson: payload, confirmed }
-  task.evidence.push(evidence)
-  addAudit(task, tool, args, result, tool === 'ticket.comment', confirmed)
+  addAudit(task, tool, args, typeof result === 'string' ? { message: result } : result,
+    tool === 'ticket.comment', confirmed)
   task.stream?.send('step', { seq, tool, title, status: 'DONE', observation: payload, at })
-  task.stream?.send('evidence', { id: evidence.id, tool, confirmed, at })
+  if (typeof result !== 'string') {
+    const evidence = { id: crypto.randomUUID(), taskId: task.record.id, seq, toolName: tool, observationJson: payload, confirmed }
+    task.evidence.push(evidence)
+    task.stream?.send('evidence', { id: evidence.id, tool, confirmed, at })
+  }
 }
 
 const finishTask = (task: MockTask, summary: string) => {
@@ -109,12 +112,17 @@ const prepareDiagnosis = (task: MockTask, writer: MockSseWriter, canComment: boo
   }
   const assets = permissions.includes('asset:view')
     ? ticket.assetIds.slice(0, 2).flatMap((id) => getAssetDetail(id) ?? []) : []
-  const guide = permissions.includes('kb:view') && /VPN/iu.test(ticket.title + ticket.description)
+  const query = [
+    Array.from(ticket.title.trim()).slice(0, 200).join(''),
+    Array.from(ticket.description.trim().replace(/\s+/gu, ' ')).slice(0, 800).join(''),
+  ].filter(Boolean).join(' ')
+  const canSearch = permissions.includes('kb:view')
+  const guide = canSearch && /VPN/iu.test(query)
     ? { documentName: 'VPN 故障排查手册（演示）', content: '先记录断连时间和客户端错误码，并核对网关连通性。' }
     : undefined
   const plan = [{ tool: 'ticket.detail', title: '查看工单' },
     ...assets.map(() => ({ tool: 'asset.detail', title: '查看关联资产' })),
-    ...(guide ? [{ tool: 'kb.search', title: '检索处理资料' }] : []),
+    ...(canSearch ? [{ tool: 'kb.search', title: '检索处理资料' }] : []),
   ]
   writer.send('plan', { steps: plan.map((step, index) => ({ ...step, seq: index + 1 })), at: Date.now() })
   recordTool(task, 'ticket.detail', '查看工单', { ticketId: ticket.id },
@@ -123,11 +131,17 @@ const prepareDiagnosis = (task: MockTask, writer: MockSseWriter, canComment: boo
     recordTool(task, 'asset.detail', '查看关联资产', { assetId: asset.id },
       { id: asset.id, name: asset.name, status: asset.status })
   }
-  if (guide) recordTool(task, 'kb.search', '检索处理资料', { query: ticket.title }, { chunks: [guide] })
+  const emptyReason = '知识库中没有与查询相关的内容'
+  if (canSearch) {
+    recordTool(task, 'kb.search', '检索处理资料', { query, topK: 3 },
+      guide ? { chunks: [guide] } : '执行成功但没有结果：' + emptyReason)
+  }
+  const followUp = guide ? '实际开始时间、发生频率和已尝试的步骤。'
+    : canSearch ? emptyReason : '当前任务未执行知识库检索，请核对知识库权限。'
   task.diagnosisReport = [
     '### 已知事实', ticket.title,
-    '### 排查建议', guide?.content || '暂未找到足够资料。',
-    '### 待核实信息', '实际开始时间、发生频率和已尝试的步骤。',
+    '### 排查建议', guide?.content || '缺少经过校验的知识库证据，未生成处置建议或备注。',
+    '### 待核实信息', followUp,
   ].join('\n\n')
   if (!canComment || !guide) {
     finishTask(task, task.diagnosisReport)
