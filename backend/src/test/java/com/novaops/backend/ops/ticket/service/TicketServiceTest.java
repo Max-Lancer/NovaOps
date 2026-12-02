@@ -60,6 +60,7 @@ class TicketServiceTest {
 
   private void stubCommon(TicketRecord record, String assigneeId) {
     when(ticketMapper.findTicket(TICKET_ID)).thenReturn(record);
+    when(ticketMapper.lockTicket(TICKET_ID)).thenReturn(record);
     when(ticketMapper.listAssetIds(TICKET_ID)).thenReturn(List.of());
     when(ticketMapper.listTimeline(TICKET_ID)).thenReturn(List.of());
     when(ticketMapper.listComments(TICKET_ID)).thenReturn(List.of());

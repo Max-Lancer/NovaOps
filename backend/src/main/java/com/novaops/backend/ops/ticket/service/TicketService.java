@@ -221,7 +221,10 @@ public class TicketService {
       case "reject_claim" -> "ticket:claim:approve";
       default -> throw new BusinessException(400, "不支持的工单动作");
     };
-    TicketRecord record = requireTicket(ticketId);
+    TicketRecord record = ticketMapper.lockTicket(ticketId);
+    if (record == null) {
+      throw new BusinessException(404, "工单不存在");
+    }
     // 审批通过后负责人往往只有 ticket:claim，允许其提交自己名下工单的复核
     boolean assigneeMayAdvance = "advance".equals(action) && isAssignee(session, record);
     if (!assigneeMayAdvance) {

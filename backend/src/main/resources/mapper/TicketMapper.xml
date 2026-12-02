@@ -73,6 +73,13 @@
     limit 1
   </select>
 
+  <select id="lockTicket" resultType="com.novaops.backend.ops.ticket.model.TicketRecord">
+    select id, creator_id, assignee_id, claimant_id, status
+    from biz_ticket
+    where id = #{ticketId}
+    for update
+  </select>
+
   <sql id="claimQueueFilter">
     where t.status = 'pending'
        or (t.status = 'claiming' and t.claimant_id = #{userId})
