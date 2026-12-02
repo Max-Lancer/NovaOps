@@ -8,7 +8,9 @@ import type {
   TicketAttachmentDto,
   TicketCommentDto,
   TicketDetailDto,
+  TicketDeadlineFilter,
   TicketListItemDto,
+  ReportedTicketDto,
   TicketListQueryDto,
   TicketPriority,
   TicketStatus,
@@ -183,8 +185,16 @@ const toListItem = (ticket: TicketDetailDto): TicketListItemDto => {
     creatorName: ticket.creatorName,
     createdAt: ticket.createdAt,
     updatedAt: ticket.updatedAt,
+    dueDate: ticket.dueDate,
     assetIds: ticket.assetIds,
   }
+}
+
+const matchesDeadline = (ticket: TicketDetailDto, filter: TicketDeadlineFilter, asOf: dayjs.Dayjs) => {
+  if (ticket.status === 'done' || !ticket.dueDate) return false
+  const due = dayjs(ticket.dueDate)
+  if (filter === 'overdue') return due.isBefore(asOf)
+  return !due.isBefore(asOf) && due.isBefore(asOf.add(24, 'hour'))
 }
 
 export const queryTickets = (
@@ -194,6 +204,11 @@ export const queryTickets = (
   const pageSize = Math.max(Number(query.pageSize || 10), 1)
 
   let filtered = [...tickets]
+  if (query.deadline) {
+    const asOf = query.deadlineAsOf ? dayjs(query.deadlineAsOf) : dayjs()
+    const filter = query.deadline
+    filtered = filtered.filter((ticket) => matchesDeadline(ticket, filter, asOf))
+  }
 
   if (query.status) {
     filtered = filtered.filter((ticket) => ticket.status === query.status)
@@ -220,7 +235,9 @@ export const queryTickets = (
     })
   }
 
-  const sorted = filtered.sort((a, b) => dayjs(b.updatedAt).valueOf() - dayjs(a.updatedAt).valueOf())
+  const sorted = filtered.sort((a, b) => query.deadline
+    ? dayjs(a.dueDate).valueOf() - dayjs(b.dueDate).valueOf() || a.id.localeCompare(b.id)
+    : dayjs(b.updatedAt).valueOf() - dayjs(a.updatedAt).valueOf() || b.id.localeCompare(a.id))
   const total = sorted.length
   const startIndex = (page - 1) * pageSize
   const list = sorted.slice(startIndex, startIndex + pageSize).map(toListItem)
@@ -503,6 +520,33 @@ export const queryMine = (userId: string, page = 1, pageSize = 50): PageResult<T
   }
 }
 
+const toReported = (ticket: TicketDetailDto, detail = false): ReportedTicketDto => ({
+  id: ticket.id,
+  title: ticket.title,
+  status: ticket.status,
+  priority: ticket.priority,
+  createdAt: ticket.createdAt,
+  updatedAt: ticket.updatedAt,
+  description: detail ? ticket.description : null,
+  progress: detail
+    ? ticket.timeline.flatMap((event) => event.toStatus && event.toStatus !== event.fromStatus
+      ? [{ status: event.toStatus, at: event.createdAt }] : []).sort((a, b) => b.at.localeCompare(a.at))
+    : [],
+})
+
+export const queryReported = (userId: string, page = 1, pageSize = 10): PageResult<ReportedTicketDto> => {
+  seedTickets()
+  const matches = tickets.filter((ticket) => ticket.creatorId === userId)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
+  return { list: matches.slice((page - 1) * pageSize, page * pageSize).map((ticket) => toReported(ticket)),
+    page, pageSize, total: matches.length }
+}
+
+export const getReportedTicket = (id: string, userId: string) => {
+  const ticket = getTicketDetail(id)
+  return ticket?.creatorId === userId ? toReported(ticket, true) : undefined
+}
+
 export const queryClaimQueue = (userId: string, page = 1, pageSize = 50): PageResult<TicketListItemDto> => {
   seedTickets()
   const filtered = tickets.filter(
@@ -582,6 +626,7 @@ export const buildTicketMetrics = (startDate?: string, endDate?: string): Dashbo
     review: '待复核',
     done: '已完成',
   }
+  const asOf = dayjs().startOf('second')
   const priorityLabels: Record<TicketPriority, string> = {
     urgent: '紧急',
     high: '高优先级',
@@ -590,6 +635,11 @@ export const buildTicketMetrics = (startDate?: string, endDate?: string): Dashbo
   }
   return {
     range: { startDate: start.toISOString(), endDate: end.toISOString() },
+    deadlineQueue: {
+      asOf: asOf.toISOString(),
+      dueSoon: tickets.filter((ticket) => matchesDeadline(ticket, 'due-soon', asOf)).length,
+      overdue: tickets.filter((ticket) => matchesDeadline(ticket, 'overdue', asOf)).length,
+    },
     overview: {
       ticketTotal: ranged.length,
       doneRate: ranged.length ? roundMetric((doneTickets.length * 100) / ranged.length) : 0,

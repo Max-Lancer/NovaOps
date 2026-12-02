@@ -14,6 +14,7 @@ import com.novaops.backend.agent.engine.model.EngineState;
 import com.novaops.backend.agent.engine.model.PlannedStep;
 import com.novaops.backend.agent.engine.model.StepOutcome;
 import com.novaops.backend.agent.engine.model.TaskPlan;
+import com.novaops.backend.agent.engine.model.TicketDiagnosis;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -21,6 +22,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class AgentTaskEngineTest {
 
@@ -147,6 +150,111 @@ class AgentTaskEngineTest {
       summarizeRequests.add(history);
       return summaries.isEmpty() ? "默认总结" : summaries.poll();
     }
+  }
+
+  @AgentTool(name = "ticket.detail", title = "工单详情", description = "read")
+  static class DiagnosisReadTool extends EchoTool {}
+
+  @AgentTool(name = "kb.search", title = "知识库检索", description = "read", permission = "kb:view")
+  static class DiagnosisKbTool implements AgentToolExecutor {
+    private final ToolResult result;
+
+    DiagnosisKbTool(ToolResult result) {
+      this.result = result;
+    }
+
+    @Override
+    public ToolResult execute(ToolContext ctx, Map<String, Object> args, boolean confirmed) {
+      return result;
+    }
+
+    @Override
+    public ToolSchema inputSchema() {
+      return ToolSchema.object().string("query", "检索词", true);
+    }
+  }
+
+  @AgentTool(name = "ticket.comment", title = "工单备注", description = "write", category = AgentToolCategory.WRITE)
+  static class DiagnosisNoteTool implements AgentToolExecutor {
+    final List<String> writes = new ArrayList<>();
+
+    @Override
+    public ToolResult execute(ToolContext ctx, Map<String, Object> args, boolean confirmed) {
+      if (!confirmed) return ToolResult.needsConfirmation(args);
+      writes.add(String.valueOf(args.get("ticketId")));
+      return ToolResult.ok(args);
+    }
+
+    @Override
+    public ToolSchema inputSchema() { return ToolSchema.object(); }
+  }
+
+  @Test
+  void diagnosisReadsThePinnedTicketAndIgnoresOtherWrites() {
+    var gateway = new ScriptedGateway();
+    gateway.replans.add(TaskPlan.of(List.of(
+        new PlannedStep(1, "ticket.close", Map.of("ticketId", "T-A"), ""),
+        new PlannedStep(2, "ticket.comment", Map.of("ticketId", "T-B", "content", "wrong"), ""),
+        new PlannedStep(3, "ticket.comment", Map.of("ticketId", "T-A", "content", "correct"), ""),
+        new PlannedStep(4, "ticket.comment", Map.of("ticketId", "T-A", "content", "duplicate"), ""))));
+    var evidence = ToolResult.ok(Map.of("chunks", List.of(Map.of("chunkId", "vpn-guide"))));
+    var note = new DiagnosisNoteTool();
+    var registry = new ToolRegistry(List.of(new DiagnosisReadTool(), new DiagnosisKbTool(evidence), note));
+    var engine = new AgentTaskEngine(registry, gateway, config(6, 1, 1000, 0), null, new ObjectMapper());
+    var permissions = Set.of("kb:view");
+    var state = new EngineState("task-d", "诊断工单 T-A", new ToolContext("u", "tester", permissions, true),
+        registry.toolsFor(permissions), new TicketDiagnosis("T-A", List.of(
+            new PlannedStep(1, "ticket.detail", Map.of("ticketId", "T-A"), ""),
+            new PlannedStep(2, "kb.search", Map.of("query", "VPN E806"), ""))));
+    var events = new ArrayList<EngineEvent>();
+
+    engine.run(state, events::add);
+    assertEquals(0, gateway.planCalls);
+    assertTrue(note.writes.isEmpty());
+    assertTrue(events.stream().anyMatch(event -> event.type().equals("evidence")
+        && "kb.search".equals(event.payload().get("tool"))));
+    var pending = events.stream().filter(event -> event.type().equals("confirm_required")).findFirst().orElseThrow();
+    assertEquals(Map.of("ticketId", "T-A", "content", "correct"), pending.payload().get("preview"));
+
+    state.confirmApproved();
+    engine.run(state, events::add);
+    assertEquals(List.of("T-A"), note.writes);
+    assertEquals(1, gateway.replanCalls);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"初次检索无结果", "资料未通过相关性校验", "知识库相关性校验服务暂不可用",
+      "知识库检索服务暂不可用", "当前任务未执行知识库检索"})
+  void diagnosisWithNoKnowledgeEvidenceCompletesReadOnly(String reason) {
+    var gateway = new ScriptedGateway();
+    var note = new DiagnosisNoteTool();
+    boolean hasPermission = !reason.startsWith("当前任务");
+    var result = reason.endsWith("暂不可用") ? ToolResult.failed(reason) : ToolResult.empty(reason);
+    var registry = new ToolRegistry(List.of(new DiagnosisReadTool(), new DiagnosisKbTool(result), note));
+    var permissions = hasPermission ? Set.of("kb:view") : Set.<String>of();
+    var reads = new ArrayList<PlannedStep>();
+    reads.add(new PlannedStep(1, "ticket.detail", Map.of("ticketId", "T-A"), ""));
+    if (hasPermission) {
+      reads.add(new PlannedStep(2, "kb.search", Map.of("query", "VPN E806"), ""));
+    }
+    var state = new EngineState("task-d", "诊断工单 T-A",
+        new ToolContext("u", "tester", permissions, true), registry.toolsFor(permissions),
+        new TicketDiagnosis("T-A", reads));
+    var engine = new AgentTaskEngine(registry, gateway, config(6, 1, 1000, 0), null, new ObjectMapper());
+
+    var events = run(engine, state);
+
+    assertEquals(EngineResult.Phase.COMPLETED, lastPhase(events));
+    assertEquals(0, gateway.replanCalls);
+    assertTrue(gateway.summarizeRequests.isEmpty());
+    assertTrue(note.writes.isEmpty());
+    assertFalse(events.stream().anyMatch(event -> event.type().equals("confirm_required")
+        || event.type().equals("evidence") && "kb.search".equals(event.payload().get("tool"))));
+    var resultEvent = events.stream().filter(event -> event.type().equals("result")).findFirst().orElseThrow();
+    String summary = resultEvent.payload().get("summary").toString();
+    assertTrue(summary.contains("[证据:task-d:1]"));
+    assertTrue(summary.contains("未生成处置建议或备注"));
+    assertTrue(summary.contains(reason));
   }
 
   // ---------- 测试助手 ----------

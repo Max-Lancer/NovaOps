@@ -93,7 +93,8 @@ public class AgentTaskEngine {
       }
 
       if (!state.isPlanMade()) {
-        TaskPlan plan = planWithRetry(state, listener);
+        TaskPlan plan = state.diagnosis() == null
+            ? planWithRetry(state, listener) : TaskPlan.of(state.diagnosis().reads());
         state.markPlanMade();
         if (plan.abort()) {
           return fail(state, listener, plan.note() == null ? "模型判断目标无法达成" : plan.note());
@@ -106,7 +107,7 @@ public class AgentTaskEngine {
                 .toList()));
       }
 
-      while (state.hasRemainingSteps()) {
+      while (state.hasRemainingSteps() || appendDiagnosisNote(state, listener)) {
         if (state.executedCount() >= config.maxSteps()) {
           return fail(state, listener,
               "已达最大步数上限（" + config.maxSteps() + "），任务终止。" + progressDigest(state));
@@ -183,12 +184,63 @@ public class AgentTaskEngine {
         }
       }
 
-      String summary = gateway.summarize(state.goal(), state.outcomes());
+      String summary = state.diagnosis() != null && !hasKnowledgeEvidence(state)
+          ? diagnosisWithoutEvidence(state) : gateway.summarize(state.goal(), state.outcomes());
       emit(listener, "result", 0, Map.of("summary", summary == null ? "" : summary));
       return EngineResult.completed(summary);
     } catch (Exception ex) {
       return fail(state, listener, "任务执行异常：" + rootMessage(ex));
     }
+  }
+
+  private boolean appendDiagnosisNote(EngineState state, EngineListener listener) {
+    if (!state.claimDiagnosisNotePlanning() || state.executedCount() >= config.maxSteps()) return false;
+    var comment = state.tools().stream().filter(tool -> "ticket.comment".equals(tool.name())).toList();
+    boolean readTicket = state.outcomes().stream()
+        .anyMatch(step -> "ticket.detail".equals(step.tool()) && step.evidenceId() != null);
+    if (comment.isEmpty() || !readTicket || !hasKnowledgeEvidence(state)) return false;
+
+    TaskPlan proposal;
+    try {
+      proposal = gateway.proposeTicketNote(state.goal(),
+          comment, state.outcomes());
+    } catch (RuntimeException ex) {
+      return false;
+    }
+    if (proposal == null || proposal.abort() || proposal.steps() == null) return false;
+    var note = proposal.steps().stream()
+        .filter(step -> "ticket.comment".equals(step.tool()) && step.args() != null
+            && state.diagnosis().ticketId().equals(step.args().get("ticketId"))
+            && step.args().get("content") instanceof String content && !content.isBlank())
+        .findFirst();
+    if (note.isEmpty()) return false;
+    var step = note.get();
+    int seq = state.executedCount() + 1;
+    var fixed = new PlannedStep(seq, "ticket.comment",
+        Map.of("ticketId", state.diagnosis().ticketId(), "content", step.args().get("content")),
+        "预览处置备注，等待人工确认");
+    state.replaceRemaining(List.of(fixed));
+    emit(listener, "plan", 0, Map.of("steps", List.of(Map.of(
+        "seq", seq, "tool", fixed.tool(), "title", toolTitle(fixed.tool()), "why", fixed.why()))));
+    return true;
+  }
+
+  private boolean hasKnowledgeEvidence(EngineState state) {
+    return state.outcomes().stream()
+        .anyMatch(step -> "kb.search".equals(step.tool()) && step.evidenceId() != null);
+  }
+
+  private String diagnosisWithoutEvidence(EngineState state) {
+    var knowledge = state.outcomes().stream().filter(step -> "kb.search".equals(step.tool())).findFirst();
+    String reason = knowledge.map(StepOutcome::observation)
+        .orElse("当前任务未执行知识库检索，请核对知识库权限。");
+    String facts = state.outcomes().stream()
+        .filter(step -> "ticket.detail".equals(step.tool()) && step.evidenceId() != null)
+        .findFirst().map(step -> "已读取当前工单 [证据:" + step.evidenceId() + "]。")
+        .orElse("当前工单未成功读取。");
+    return "### 已知事实\n" + facts
+        + "\n\n### 排查建议\n缺少经过校验的知识库证据，未生成处置建议或备注。"
+        + "\n\n### 待核实信息\n" + reason;
   }
 
   private TaskPlan planWithRetry(EngineState state, EngineListener listener) throws Exception {
@@ -205,7 +257,7 @@ public class AgentTaskEngine {
 
   private ReplanOutcome tryReplan(EngineState state, EngineListener listener, String reason)
       throws Exception {
-    if (state.revisions() >= config.maxRevisions()) {
+    if (state.diagnosis() != null || state.revisions() >= config.maxRevisions()) {
       return ReplanOutcome.EXHAUSTED;
     }
     TaskPlan newPlan = gateway.replan(state.goal(), state.tools(), state.outcomes());
@@ -281,6 +333,10 @@ public class AgentTaskEngine {
     } catch (TimeoutException ex) {
       future.cancel(true);
       return ToolResult.failed("工具执行超时（>" + config.stepTimeoutSeconds() + "s）");
+    } catch (InterruptedException ex) {
+      future.cancel(true);
+      Thread.currentThread().interrupt();
+      throw ex;
     } catch (ExecutionException ex) {
       return ToolResult.failed("工具执行异常：" + rootMessage(ex.getCause() == null ? ex : ex.getCause()));
     }

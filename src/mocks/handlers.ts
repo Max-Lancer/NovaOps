@@ -59,6 +59,8 @@ import {
   queryTickets,
   queryClaimQueue,
   queryMine,
+  queryReported,
+  getReportedTicket,
   buildTicketMetrics,
   updateTicket,
   uploadTicketAttachment,
@@ -132,14 +134,14 @@ const getSession = (request: Request) => {
 
 const useMockTaskSession = (
   request: Request,
-  handler: (session: { username: string; canComment: boolean }) => Response | Promise<Response>,
+  handler: (session: { username: string; canComment: boolean; permissions: string[] }) => Response | Promise<Response>,
 ) => {
   if (shouldPassthroughTicketBackend) return passthrough()
   const session = getSession(request)
   if (!session) return fail(401, 'token 无效')
   const { permissions } = buildMenuData(session.username)
   if (!permissions.includes('agent:task')) return fail(403, '无权使用 Agent 工作台')
-  return handler({ username: session.username, canComment: permissions.includes('ticket:comment') })
+  return handler({ username: session.username, canComment: permissions.includes('ticket:comment'), permissions })
 }
 
 export const handlers = [
@@ -354,10 +356,19 @@ export const handlers = [
     return ok(createMockTask(username, goal.trim()))
   })),
 
-  http.post('/api/agent/tasks/:id/stream', ({ request, params }) => useMockTaskSession(request, ({ username, canComment }) => {
+  http.post('/api/agent/tasks/diagnosis', ({ request }) => useMockTaskSession(request, async ({ username, permissions }) => {
+    if (!permissions.includes('ticket:view')) return fail(403, '无权读取工单进行诊断')
+    const body = await request.json() as { ticketId?: string }
+    if (typeof body.ticketId !== 'string' || !body.ticketId.trim()) return fail(400, '缺少工单编号')
+    const ticket = getTicketDetail(body.ticketId.trim())
+    if (!ticket) return fail(404, '工单不存在')
+    return ok(createMockTask(username, '诊断工单 ' + ticket.id, ticket.id))
+  })),
+
+  http.post('/api/agent/tasks/:id/stream', ({ request, params }) => useMockTaskSession(request, ({ username, canComment, permissions }) => {
     const task = getMockTask(username, String(params.id))
     if (!task) return fail(404, '任务不存在')
-    return openMockTaskStream(task, canComment) ?? fail(409, '任务已开始，请查看任务详情')
+    return openMockTaskStream(task, canComment, permissions) ?? fail(409, '任务已开始，请查看任务详情')
   })),
 
   http.post('/api/agent/tasks/:id/confirm', ({ request, params }) => useMockTaskSession(request, async ({ username, canComment }) => {
@@ -416,6 +427,12 @@ export const handlers = [
       keyword: url.searchParams.get('keyword') || undefined,
       startDate: url.searchParams.get('startDate') || undefined,
       endDate: url.searchParams.get('endDate') || undefined,
+      deadline: (url.searchParams.get('deadline') || undefined) as TicketListQueryDto['deadline'],
+      deadlineAsOf: url.searchParams.get('deadlineAsOf') || undefined,
+    }
+    if (!buildUserProfile(session.username).permissions.includes('ticket:view')) return fail(403, '无权查看工单')
+    if (query.deadline && query.deadline !== 'overdue' && query.deadline !== 'due-soon') {
+      return fail(400, '无效的截止时间筛选')
     }
     return ok(queryTickets(query))
   }),
@@ -438,6 +455,23 @@ export const handlers = [
     const url = new URL(request.url)
     const user = getUser(session.username)
     return ok(queryMine(user?.id || session.username, Number(url.searchParams.get('page') || 1), Number(url.searchParams.get('pageSize') || 10)))
+  }),
+
+  http.get('/api/tickets/reported', ({ request }) => {
+    if (shouldPassthroughTicketBackend) return passthrough()
+    const session = getSession(request)
+    if (!session) return fail(401, 'token 无效')
+    const { searchParams } = new URL(request.url)
+    return ok(queryReported(ticketActor(session.username).userId,
+      Number(searchParams.get('page') || 1), Number(searchParams.get('pageSize') || 10)))
+  }),
+
+  http.get('/api/tickets/reported/:id', ({ request, params }) => {
+    if (shouldPassthroughTicketBackend) return passthrough()
+    const session = getSession(request)
+    if (!session) return fail(401, 'token 无效')
+    const ticket = getReportedTicket(String(params.id), ticketActor(session.username).userId)
+    return ticket ? ok(ticket) : fail(404, '工单不存在')
   }),
 
   http.get('/api/tickets/:id', async ({ request, params }) => {

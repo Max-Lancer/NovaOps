@@ -18,6 +18,10 @@ public interface TaskModelGateway {
   /** 基于已发生的观察修订剩余步骤（有界重规划）。返回 abort=true 表示模型判断无法继续。 */
   TaskPlan replan(String goal, List<ToolDescriptor> tools, List<StepOutcome> history);
 
+  default TaskPlan proposeTicketNote(String goal, List<ToolDescriptor> tools, List<StepOutcome> history) {
+    return replan(goal, tools, history);
+  }
+
   /** 基于全部观察生成最终报告。 */
   String summarize(String goal, List<StepOutcome> history);
 }

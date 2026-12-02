@@ -22,6 +22,12 @@ export const staticRoutes: RouteRecordRaw[] = [
       { path: '/dashboard', redirect: '/home' },
       { path: '/ticket/list', redirect: '/ops/ticket/list' },
       { path: '/ticket/detail/:id', redirect: (to) => `/ops/ticket/detail/${String(to.params.id)}` },
+      {
+        path: '/ops/ticket/reported',
+        name: 'ReportedTickets',
+        component: () => import('@/views/ticket/reported.vue'),
+        meta: { title: '我发起的报修', keepAlive: true },
+      },
       { path: '/asset/list', redirect: '/ops/asset/list' },
       { path: '/asset/detail/:id', redirect: (to) => `/ops/asset/detail/${String(to.params.id)}` },
       {

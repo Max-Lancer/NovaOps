@@ -1,8 +1,9 @@
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { cancelTaskApi, createTaskApi, getTaskApi, listTasksApi, streamTaskEvents } from '@/api/agentTask'
+import { cancelTaskApi, createTaskApi, createTicketDiagnosisApi, getTaskApi, listTasksApi, streamTaskEvents } from '@/api/agentTask'
 import { advanceAuthSession } from '@/utils/request/token'
 import AgentConsole from './console.vue'
 
@@ -13,6 +14,7 @@ const confirmCalls: Array<{ id: string; confirmationId: string; approved: boolea
 
 vi.mock('@/api/agentTask', () => ({
   createTaskApi: vi.fn().mockResolvedValue({ taskId: 'task-1' }),
+  createTicketDiagnosisApi: vi.fn().mockResolvedValue({ taskId: 'task-diagnosis' }),
   confirmTaskApi: vi.fn().mockImplementation(async (id: string, confirmationId: string, approved: boolean) => {
     confirmCalls.push({ id, confirmationId, approved })
     return { approved }
@@ -76,8 +78,13 @@ const stubs = {
   'a-empty': { template: '<div class="empty-stub" />' },
 }
 
-const mountConsole = async () => {
-  const wrapper = mount(AgentConsole, { global: { plugins: [createPinia()], stubs } })
+const mountConsole = async (path = '/agent/console') => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/agent/console', name: 'AgentConsole', component: AgentConsole }],
+  })
+  await router.push(path)
+  const wrapper = mount(AgentConsole, { global: { plugins: [createPinia(), router], stubs } })
   await flushPromises()
   return wrapper
 }
@@ -161,6 +168,33 @@ describe('AgentConsole', () => {
     await flushPromises()
 
     expect(wrapper.get('.alert-stub').text()).toContain('已达最大步数上限')
+  })
+
+  it('submits a pinned ticket diagnosis from the workbench', async () => {
+    const wrapper = await mountConsole('/agent/console?ticketId=T-7')
+    expect(wrapper.text()).toContain('工单辅助诊断')
+    await wrapper.findAll('button').find((button) => button.text() === '开始诊断')!.trigger('click')
+    await flushPromises()
+    expect(createTicketDiagnosisApi).toHaveBeenCalledWith('T-7')
+    expect(createTaskApi).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('opens the confirmation for each direct task URL', async () => {
+    const pending = (id: string) => ({
+      task: { id, goal: '处理 ' + id, status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '' },
+      steps: [],
+      pendingConfirmation: { confirmationId: 'confirm-' + id, tool: 'ticket.comment', title: '备注 ' + id, preview: {} },
+    })
+    vi.mocked(getTaskApi).mockResolvedValueOnce(pending('one')).mockResolvedValueOnce(pending('two'))
+    const first = await mountConsole('/agent/console?taskId=one')
+    expect(first.get('.modal-stub').text()).toContain('备注 one')
+    first.unmount()
+    const second = await mountConsole('/agent/console?taskId=two')
+    expect(second.get('.modal-stub').text()).toContain('备注 two')
+    expect(getTaskApi).toHaveBeenNthCalledWith(1, 'one')
+    expect(getTaskApi).toHaveBeenNthCalledWith(2, 'two')
+    second.unmount()
   })
 
   it('restores confirm dialog from pending task detail and re-pulls detail after approval', async () => {

@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
+import { useRoute, useRouter } from 'vue-router'
+import { AGENT_CONSOLE } from '@/router/agentRoutes'
 import {
   cancelTaskApi,
   confirmTaskApi,
   createTaskApi,
+  createTicketDiagnosisApi,
   getTaskApi,
   getTaskStatsApi,
   listTasksApi,
@@ -19,6 +22,8 @@ import { getAuthSessionVersion } from '@/utils/request/token'
 
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
 const emit = defineEmits<{ pendingConfirmationChange: [pending: boolean] }>()
+const route = useRoute()
+const router = useRouter()
 
 interface PlanStepView { seq: number; tool: string; title: string; why: string }
 interface ConfirmInfo { confirmationId: string; tool: string; title: string; preview: Record<string, unknown> }
@@ -52,9 +57,28 @@ const viewingHistory = ref(false)
 
 let currentRun: TaskRun | undefined
 let historyRequest = 0
+let historyTimer: ReturnType<typeof setTimeout> | undefined
+const linkedTask = computed(() =>
+  route.path === AGENT_CONSOLE && typeof route.query.taskId === 'string' ? route.query.taskId : '',
+)
+const diagnosisTicketId = computed(() =>
+  route.path === AGENT_CONSOLE && typeof route.query.ticketId === 'string' ? route.query.ticketId : '',
+)
+const stopHistoryPolling = () => clearTimeout(historyTimer)
+
+const selectHistory = (id: string) => {
+  void router.push({ path: AGENT_CONSOLE, query: { taskId: id } })
+}
+const rememberTask = (id?: string) => {
+  if (route.path === AGENT_CONSOLE) {
+    return router.replace({ path: AGENT_CONSOLE, query: { ...route.query, taskId: id } })
+  }
+}
 let mounted = true
 
-const canSubmit = computed(() => goal.value.trim().length > 0 && !running.value && !confirmSubmitting.value)
+const canSubmit = computed(() =>
+  Boolean(diagnosisTicketId.value || goal.value.trim()) && !running.value && !confirmSubmitting.value,
+)
 const confirmationOpen = computed(() => active.value && confirmVisible.value && Boolean(confirmInfo.value))
 watch(() => Boolean(confirmInfo.value), (pending) => emit('pendingConfirmationChange', pending))
 
@@ -144,6 +168,7 @@ const handleEvent = (event: string, data: Record<string, unknown>) => {
 
 const run = async () => {
   const question = goal.value.trim()
+  const diagnosisId = diagnosisTicketId.value
   if (!canSubmit.value) return
   const live: TaskRun = {
     controller: new AbortController(),
@@ -151,6 +176,7 @@ const run = async () => {
     stopped: false,
   }
   currentRun = live
+  stopHistoryPolling()
   historyRequest++
   running.value = true
   viewingHistory.value = false
@@ -163,7 +189,9 @@ const run = async () => {
   planAt.value = undefined
   resultAt.value = undefined
   try {
-    const { taskId: id } = await createTaskApi(question)
+    await rememberTask()
+    if (!isCurrentRun(live)) return
+    const { taskId: id } = await (diagnosisId ? createTicketDiagnosisApi(diagnosisId) : createTaskApi(question))
     live.id = id
     if (live.stopped) {
       await cancelStoppedRun(live)
@@ -171,6 +199,14 @@ const run = async () => {
     }
     if (!isCurrentRun(live)) return
     taskId.value = id
+    if (linkedTask.value && linkedTask.value !== id) {
+      currentRun = undefined
+      running.value = false
+      void openHistory(linkedTask.value)
+      return
+    }
+    if (!linkedTask.value) void rememberTask(id)
+    if (!isCurrentRun(live)) return
     await streamTaskEvents(id, (event, data) => {
       if (isCurrentRun(live)) handleEvent(event, data)
     }, live.controller.signal)
@@ -237,8 +273,20 @@ const refreshStats = async () => {
   } catch { /* 统计失败不打断主流程 */ }
 }
 
-const openHistory = async (id: string) => {
+const openHistory = async (id: string, refresh = false) => {
   if (running.value) return
+  stopHistoryPolling()
+  if (taskId.value !== id) {
+    clearConfirmation()
+    if (viewingHistory.value) {
+      taskId.value = ''
+      goal.value = ''
+      result.value = ''
+      errorText.value = ''
+      executed.value = []
+      planSteps.value = []
+    }
+  }
   const request = ++historyRequest
   const sessionVersion = getAuthSessionVersion()
   const isCurrent = () => request === historyRequest && ownsSession(sessionVersion)
@@ -266,10 +314,9 @@ const openHistory = async (id: string) => {
           at: parsed.at,
         }
       })
-    clearConfirmation()
-    // 挂起确认的确认令牌只在内存会话里：刷新后从 detail 恢复确认弹窗
     const pending = detail.pendingConfirmation
-    if (pending) {
+    if (!pending) clearConfirmation()
+    else if (confirmInfo.value?.confirmationId !== pending.confirmationId) {
       confirmInfo.value = {
         confirmationId: String(pending.confirmationId || ''),
         tool: String(pending.tool || ''),
@@ -278,14 +325,37 @@ const openHistory = async (id: string) => {
       }
       confirmVisible.value = true
     }
+    if (active.value && linkedTask.value === id &&
+        (detail.task.status === 'RUNNING' || detail.task.status === 'AWAITING_CONFIRM')) {
+      historyTimer = setTimeout(() => { void openHistory(id, true) }, 1500)
+    }
   } catch (caught) {
-    if (isCurrent()) message.error((caught as Error).message || '任务详情加载失败')
+    if (!isCurrent()) return
+    if (refresh && active.value && linkedTask.value === id) {
+      historyTimer = setTimeout(() => { void openHistory(id, true) }, 3000)
+    } else {
+      errorText.value = (caught as Error).message || '任务详情加载失败'
+      message.error(errorText.value)
+    }
   }
 }
+
+watch(linkedTask, (id) => {
+  if (!id || id === taskId.value) return
+  if (running.value) {
+    if (!currentRun?.id) return
+    currentRun.controller.abort()
+    currentRun = undefined
+    running.value = false
+  }
+  void openHistory(id)
+}, { immediate: true })
 
 const startNew = () => {
   if (running.value || confirmSubmitting.value) return
   historyRequest++
+  stopHistoryPolling()
+  void rememberTask()
   clearConfirmation()
   viewingHistory.value = false
   taskId.value = ''
@@ -300,14 +370,19 @@ onMounted(() => {
   refreshStats()
 })
 onActivated(() => {
-  if (!active.value) void refreshRecent()
-  active.value = true
+  if (!active.value) {
+    void refreshRecent()
+    active.value = true
+    if (viewingHistory.value && linkedTask.value === taskId.value) void openHistory(taskId.value, true)
+  }
 })
 onDeactivated(() => {
   active.value = false
+  stopHistoryPolling()
 })
 onBeforeUnmount(() => {
   mounted = false
+  stopHistoryPolling()
   currentRun?.controller.abort()
   currentRun = undefined
 })
@@ -319,7 +394,15 @@ onBeforeUnmount(() => {
       <div class="console-main">
         <a-card class="console-card" :bordered="false">
           <template #title>任务目标</template>
+          <div v-if="diagnosisTicketId">
+            <a-tag color="blue">工单辅助诊断</a-tag>
+            <RouterLink :to="'/ops/ticket/detail/' + encodeURIComponent(diagnosisTicketId)">
+              {{ diagnosisTicketId }}
+            </RouterLink>
+            <p>读取当前工单、关联资产和相关资料。处置备注由你确认后写入。</p>
+          </div>
           <a-textarea
+            v-else
             v-model:value="goal"
             :rows="3"
             :maxlength="2000"
@@ -338,7 +421,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="actions">
             <a-button type="primary" :loading="running" :disabled="!canSubmit" @click="run">
-              {{ running ? '执行中…' : '启动任务' }}
+              {{ running ? '执行中…' : diagnosisTicketId ? '开始诊断' : '启动任务' }}
             </a-button>
             <a-button v-if="running" danger @click="onCancelTask">停止</a-button>
             <a-button v-if="confirmInfo" @click="confirmVisible = true">查看待确认</a-button>
@@ -387,7 +470,7 @@ onBeforeUnmount(() => {
           <a-empty v-if="!recentTasks.length" description="还没有任务" />
           <a-list v-else :data-source="recentTasks" size="small">
             <template #renderItem="{ item }">
-              <a-list-item class="recent-item" @click="!running && !confirmSubmitting && openHistory(item.id)">
+              <a-list-item class="recent-item" @click="!confirmSubmitting && selectHistory(item.id)">
                 <div class="recent-goal">{{ item.goal }}</div>
                 <a-tag :color="item.status === 'DONE' ? 'success' : item.status === 'FAILED' ? 'error' : 'processing'">
                   {{ item.status }}
