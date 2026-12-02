@@ -184,7 +184,8 @@ public class AgentTaskEngine {
         }
       }
 
-      String summary = gateway.summarize(state.goal(), state.outcomes());
+      String summary = state.diagnosis() != null && !hasKnowledgeEvidence(state)
+          ? diagnosisWithoutEvidence(state) : gateway.summarize(state.goal(), state.outcomes());
       emit(listener, "result", 0, Map.of("summary", summary == null ? "" : summary));
       return EngineResult.completed(summary);
     } catch (Exception ex) {
@@ -197,7 +198,7 @@ public class AgentTaskEngine {
     var comment = state.tools().stream().filter(tool -> "ticket.comment".equals(tool.name())).toList();
     boolean readTicket = state.outcomes().stream()
         .anyMatch(step -> "ticket.detail".equals(step.tool()) && step.evidenceId() != null);
-    if (comment.isEmpty() || !readTicket) return false;
+    if (comment.isEmpty() || !readTicket || !hasKnowledgeEvidence(state)) return false;
 
     TaskPlan proposal;
     try {
@@ -222,6 +223,24 @@ public class AgentTaskEngine {
     emit(listener, "plan", 0, Map.of("steps", List.of(Map.of(
         "seq", seq, "tool", fixed.tool(), "title", toolTitle(fixed.tool()), "why", fixed.why()))));
     return true;
+  }
+
+  private boolean hasKnowledgeEvidence(EngineState state) {
+    return state.outcomes().stream()
+        .anyMatch(step -> "kb.search".equals(step.tool()) && step.evidenceId() != null);
+  }
+
+  private String diagnosisWithoutEvidence(EngineState state) {
+    var knowledge = state.outcomes().stream().filter(step -> "kb.search".equals(step.tool())).findFirst();
+    String reason = knowledge.map(StepOutcome::observation)
+        .orElse("当前任务未执行知识库检索，请核对知识库权限。");
+    String facts = state.outcomes().stream()
+        .filter(step -> "ticket.detail".equals(step.tool()) && step.evidenceId() != null)
+        .findFirst().map(step -> "已读取当前工单 [证据:" + step.evidenceId() + "]。")
+        .orElse("当前工单未成功读取。");
+    return "### 已知事实\n" + facts
+        + "\n\n### 排查建议\n缺少经过校验的知识库证据，未生成处置建议或备注。"
+        + "\n\n### 待核实信息\n" + reason;
   }
 
   private TaskPlan planWithRetry(EngineState state, EngineListener listener) throws Exception {

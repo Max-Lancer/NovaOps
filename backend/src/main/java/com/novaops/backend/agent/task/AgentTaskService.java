@@ -20,6 +20,7 @@ import com.novaops.backend.auth.service.AuthService;
 import com.novaops.backend.common.exception.BusinessException;
 import com.novaops.backend.common.security.CurrentSession;
 import com.novaops.backend.common.util.IdGenerator;
+import com.novaops.backend.common.util.StringUtils;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -101,13 +102,19 @@ public class AgentTaskService {
     }
     if (allowed.contains("kb.search")) {
       reads.add(new PlannedStep(reads.size() + 1, "kb.search",
-          Map.of("query", ticket.getTitle(), "topK", 3), "检索相关处置资料"));
+          Map.of("query", diagnosisQuery(ticket.getTitle(), ticket.getDescription()), "topK", 3), "检索相关处置资料"));
     }
     String goal = "诊断工单 " + ticketId + "。报告分为已知事实、排查建议、待核实信息。"
         + "仅使用工具返回的证据，缺少资料时如实标明；处置备注必须由用户确认。";
     return start(session, new EngineState(IdGenerator.randomId("task"), goal,
-        new ToolContext(session.getUserId(), session.getUsername(), permissions),
+        new ToolContext(session.getUserId(), session.getUsername(), permissions, true),
         tools, new TicketDiagnosis(ticketId, reads)));
+  }
+
+  static String diagnosisQuery(String title, String description) {
+    String detail = description == null ? "" : description.replaceAll("(?U)\\s+", " ").strip();
+    String prefix = StringUtils.truncateByCodePoints(title == null ? "" : title.strip(), 200);
+    return (prefix + " " + StringUtils.truncateByCodePoints(detail, 800)).strip();
   }
 
   private Map<String, Object> start(CurrentSession session, EngineState state) {
