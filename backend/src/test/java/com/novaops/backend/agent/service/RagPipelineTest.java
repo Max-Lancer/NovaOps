@@ -59,6 +59,25 @@ class RagPipelineTest {
   }
 
   @Test
+  void unresolvedScopeDoesNotRunRerankingOrGeneration() {
+    var cases = java.util.Map.of(
+        RetrievalResult.Scope.NOT_FOUND, "document_scope_not_found",
+        RetrievalResult.Scope.AMBIGUOUS, "document_scope_ambiguous",
+        RetrievalResult.Scope.NOT_READY, "document_scope_not_ready");
+    cases.forEach((scope, reason) -> {
+      when(retriever.retrieve(anyString(), anyInt(), anyDouble(), anyString()))
+          .thenReturn(new RetrievalResult(List.of(), scope));
+      var outcome = pipeline.execute("只查这份手册", List.of(), route);
+      assertEquals(ValidationStatus.NO_EVIDENCE, outcome.response().validationStatus());
+      assertEquals(reason, outcome.response().validationReason());
+      assertFalse(outcome.response().retrievalExecuted());
+      assertTrue(outcome.response().citations().isEmpty());
+    });
+    verify(gateway, never()).validateRetrieval(anyString(), anyList());
+    verify(gateway, never()).generateRagAnswer(anyString(), anyList());
+  }
+
+  @Test
   void usesRouterSemanticQueryTopKAndDocumentFilter() {
     RouteDecision controlledRoute = new RouteDecision(
         QueryRoute.RAG, "knowledge_question", 0.95, "specific_kb_question", "Element Plus X 安装",

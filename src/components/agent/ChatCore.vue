@@ -60,8 +60,15 @@ const validationLabel: Partial<Record<ValidationStatus, string>> = {
   SERVICE_UNAVAILABLE: '服务暂不可用',
 }
 
+const documentScopeHints: Record<string, { label: string; hint: string }> = {
+  document_scope_not_found: { label: '未找到指定文档', hint: '核对知识库里当前的完整文档标题。' },
+  document_scope_ambiguous: { label: '存在多份同名文档', hint: '请为目标文档使用唯一标题后再提问。' },
+  document_scope_not_ready: { label: '指定文档尚未就绪', hint: '确认文档已成功入库后再提问。' },
+}
+
 const validationText = (status?: ValidationStatus, reason?: string) => {
   if (status === 'NO_EVIDENCE') {
+    if (reason && documentScopeHints[reason]) return documentScopeHints[reason].label
     if (reason === 'no_retrieved_chunks') return '未找到相关资料'
     if (reason === 'no_validated_chunks') return '检索到的资料不足以支持回答'
   }
@@ -80,9 +87,10 @@ const recovery = computed(() => {
     return {
       answerId: answer.id,
       action: 'context' as const,
-      hint: answer.validationReason === 'no_validated_chunks'
-        ? '补充具体故障现象或指定参考文档，帮助缩小检索范围。'
-        : '试着补充设备型号、错误码或文档名称。',
+      hint: documentScopeHints[answer.validationReason ?? '']?.hint
+        ?? (answer.validationReason === 'no_validated_chunks'
+          ? '补充具体故障现象或指定参考文档，帮助缩小检索范围。'
+          : '试着补充设备型号、错误码或文档名称。'),
     }
   }
 
