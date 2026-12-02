@@ -58,6 +58,9 @@ public class RagPipeline {
     try {
       RetrievalResult result = retrievalService.retrieve(
           retrievalQuery, requestedTopK, minScore, route.documentFilter());
+      if (result != null && result.scope() != RetrievalResult.Scope.AVAILABLE) {
+        return noDocumentScope(route, question, retrievalQuery, result.scope());
+      }
       retrieved = result == null || result.chunks() == null ? List.of() : List.copyOf(result.chunks());
     } catch (Exception ex) {
       return terminal(route, question, retrievalQuery, List.of(), List.of(), null, false, false,
@@ -114,6 +117,26 @@ public class RagPipeline {
     }
     return terminal(route, question, retrievalQuery, retrieved, validated, lastAnswer, false, lastCitationPassed,
         lastFailure, VALIDATION_REFUSAL, ValidationStatus.FAILED);
+  }
+
+  private RagPipelineOutcome noDocumentScope(
+      RouteDecision route, String question, String retrievalQuery, RetrievalResult.Scope scope) {
+    String reason = switch (scope) {
+      case NOT_FOUND -> "document_scope_not_found";
+      case AMBIGUOUS -> "document_scope_ambiguous";
+      case NOT_READY -> "document_scope_not_ready";
+      case AVAILABLE -> throw new IllegalArgumentException("Document scope is available");
+    };
+    String text = switch (scope) {
+      case NOT_FOUND -> "没有找到指定的知识库文档。请核对当前文档标题后重试。";
+      case AMBIGUOUS -> "知识库有多份同名文档。请为目标文档使用唯一标题后再提问。";
+      case NOT_READY -> "指定文档尚未就绪。请确认文档已成功入库后再提问。";
+      case AVAILABLE -> throw new IllegalArgumentException("Document scope is available");
+    };
+    var state = new RagExecutionState(question, retrievalQuery, false, List.of(), List.of(), null, false, false, reason);
+    var response = new WorkflowResult(QueryRoute.RAG, route.reason(), text, List.of(), List.of(), false,
+        0, 0, ValidationStatus.NO_EVIDENCE, reason, List.of(), List.of());
+    return new RagPipelineOutcome(response, state);
   }
 
   private String rewriteOrOriginal(String question, List<ConversationTurn> history) {
