@@ -34,6 +34,9 @@ public interface TicketMapper {
 
   TicketRecord findTicket(@Param("ticketId") String ticketId);
 
+  /** 在事务内读取工单状态与参与人，并与发送消息及状态流转串行。 */
+  TicketRecord lockTicket(@Param("ticketId") String ticketId);
+
   long countClaimQueue(@Param("userId") String userId);
 
   List<TicketRecord> queryClaimQueue(
