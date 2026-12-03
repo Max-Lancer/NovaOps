@@ -14,6 +14,7 @@ import com.novaops.backend.ops.ticket.dto.SendTicketMessageRequest;
 import com.novaops.backend.ops.ticket.dto.TicketActionRequest;
 import com.novaops.backend.ops.ticket.mapper.TicketMapper;
 import com.novaops.backend.ops.ticket.mapper.TicketMessageMapper;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -35,6 +37,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @EnabledIfEnvironmentVariable(named = "NOVAOPS_TICKET_CHAT_MYSQL_URL", matches = "jdbc:mysql:.+")
@@ -95,20 +98,50 @@ class TicketMessageMySqlTest {
       var second = service.send(OLD, id, request("请补充时间"));
       service.markRead(CREATOR, id, second.id());
       service.markRead(CREATOR, id, first.id());
-      assertThat(service.summaries(CREATOR, java.util.List.of(id)).get(0).unreadCount()).isZero();
+      assertThat(service.summaries(CREATOR, List.of(id)).get(0).unreadCount()).isZero();
 
       transfer(context, id);
-      assertThat(service.summaries(OLD, java.util.List.of(id))).isEmpty();
-      var handoff = service.summaries(NEXT, java.util.List.of(id)).get(0);
+      assertThat(service.summaries(OLD, List.of(id))).isEmpty();
+      var handoff = service.summaries(NEXT, List.of(id)).get(0);
       assertThat(handoff.handoffPending()).isTrue();
       assertThat(handoff.unreadCount()).isZero();
 
       var after = service.send(CREATOR, id, request("错误码 E806"));
-      assertThat(service.summaries(NEXT, java.util.List.of(id)).get(0).unreadCount()).isEqualTo(1);
+      assertThat(service.summaries(NEXT, List.of(id)).get(0).unreadCount()).isEqualTo(1);
       service.markRead(NEXT, id, after.id());
-      var acknowledged = service.summaries(NEXT, java.util.List.of(id)).get(0);
+      var acknowledged = service.summaries(NEXT, List.of(id)).get(0);
       assertThat(acknowledged.handoffPending()).isFalse();
       assertThat(acknowledged.unreadCount()).isZero();
+    }
+  }
+
+  @Test
+  void emitsConversationChangeOnlyForCommittedMessages() {
+    try (var context = new AnnotationConfigApplicationContext(DatabaseConfig.class)) {
+      var messages = context.getBean(TicketMessageService.class);
+      var probe = context.getBean(NotificationProbe.class);
+      var transaction = new TransactionTemplate(context.getBean(DataSourceTransactionManager.class));
+      String id = insertProcessingTicket(context);
+
+      transaction.executeWithoutResult(status -> {
+        messages.send(OLD, id, request("这次发送随后回滚"));
+        assertThat(probe.latest).isNull();
+        status.setRollbackOnly();
+      });
+      assertThat(probe.latest).isNull();
+      assertThat(messages.list(CREATOR, id, null, null, 30).messages()).isEmpty();
+
+      messages.send(OLD, id, request("发送成功"));
+      assertThat(probe.latest.userIds()).containsExactlyInAnyOrder(OLD.getUserId(), CREATOR.getUserId());
+    }
+  }
+
+  private static class NotificationProbe {
+    private TicketConversationChanged latest;
+
+    @TransactionalEventListener
+    void change(TicketConversationChanged event) {
+      latest = event;
     }
   }
 
@@ -166,6 +199,11 @@ class TicketMessageMySqlTest {
   @EnableTransactionManagement
   static class DatabaseConfig {
     @Bean
+    NotificationProbe notifications() {
+      return new NotificationProbe();
+    }
+
+    @Bean
     DataSource dataSource() {
       return new DriverManagerDataSource(System.getenv("NOVAOPS_TICKET_CHAT_MYSQL_URL"),
           System.getenv("NOVAOPS_TICKET_CHAT_MYSQL_USER"), System.getenv("NOVAOPS_TICKET_CHAT_MYSQL_PASSWORD"));
@@ -200,17 +238,18 @@ class TicketMessageMySqlTest {
     }
 
     @Bean
-    TicketMessageService ticketMessageService(TicketMapper ticketMapper, TicketMessageMapper messageMapper) {
-      return new TicketMessageService(ticketMapper, messageMapper);
+    TicketMessageService ticketMessageService(TicketMapper ticketMapper, TicketMessageMapper messageMapper,
+        ApplicationEventPublisher events) {
+      return new TicketMessageService(ticketMapper, messageMapper, events);
     }
 
     @Bean
-    TicketService ticketService(TicketMapper ticketMapper) {
+    TicketService ticketService(TicketMapper ticketMapper, ApplicationEventPublisher events) {
       var auth = mock(AuthService.class);
       var user = new UserRecord();
       user.setId(NEXT.getUserId());
       when(auth.requireEnabledUser(NEXT.getUserId())).thenReturn(user);
-      return new TicketService(ticketMapper, auth, mock(TicketAttachmentStorage.class));
+      return new TicketService(ticketMapper, auth, mock(TicketAttachmentStorage.class), events);
     }
   }
 }

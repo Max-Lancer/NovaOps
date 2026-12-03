@@ -15,6 +15,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,10 +23,12 @@ import org.springframework.transaction.annotation.Transactional;
 public class TicketMessageService {
   private final TicketMapper tickets;
   private final TicketMessageMapper messages;
+  private final ApplicationEventPublisher events;
 
-  public TicketMessageService(TicketMapper tickets, TicketMessageMapper messages) {
+  public TicketMessageService(TicketMapper tickets, TicketMessageMapper messages, ApplicationEventPublisher events) {
     this.tickets = tickets;
     this.messages = messages;
+    this.events = events;
   }
 
   @Transactional
@@ -62,6 +65,7 @@ public class TicketMessageService {
       return toResponse(existing);
     }
     messages.insert(ticketId, authorId, clientMessageId, content, LocalDateTime.now());
+    events.publishEvent(TicketConversationChanged.forUsers(ticket.getCreatorId(), ticket.getAssigneeId()));
     return toResponse(messages.findClientMessage(ticketId, authorId, clientMessageId));
   }
 

@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import TicketMessageBadges from '@/components/ticket/TicketMessageBadges.vue'
 import { useAuthStore } from '@/store/auth'
 import { getAuthSessionVersion } from '@/utils/request/token'
+import { useTicketMessageUpdates } from './useTicketMessageUpdates'
 import { useTicketMessageSummaries } from './useTicketMessageSummaries'
 import { getMyTicketsApi } from '@/api/ticket'
 import type { TicketListItemDto, TicketPriority, TicketStatus } from '@/types/ticket'
@@ -31,11 +32,11 @@ const priorityText: Record<TicketPriority, string> = {
   urgent: '紧急',
 }
 
-const load = async () => {
+const load = async (background = false) => {
   const version = ++loadVersion
   const session = getAuthSessionVersion()
   const isCurrent = () => version === loadVersion && session === getAuthSessionVersion()
-  loading.value = true
+  if (!background) loading.value = true
   try {
     const page = await getMyTicketsApi({ page: 1, pageSize: 50 })
     if (isCurrent()) {
@@ -43,7 +44,7 @@ const load = async () => {
       void loadSummaries(page.list.map((item) => item.id))
     }
   } catch {
-    if (isCurrent()) {
+    if (isCurrent() && !background) {
       tickets.value = []
       clearSummaries()
     }
@@ -60,6 +61,8 @@ watch(() => auth.user?.id, () => {
   clearSummaries()
   void load()
 })
+useTicketMessageUpdates(() => auth.user?.id, () => { void load(true) })
+
 onMounted(() => {
   void load()
 })
