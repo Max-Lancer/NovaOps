@@ -34,6 +34,9 @@ public interface TicketMapper {
 
   TicketRecord findTicket(@Param("ticketId") String ticketId);
 
+  /** 在事务内读取工单状态与参与人，并与发送消息及状态流转串行。 */
+  TicketRecord lockTicket(@Param("ticketId") String ticketId);
+
   long countClaimQueue(@Param("userId") String userId);
 
   List<TicketRecord> queryClaimQueue(
@@ -64,6 +67,8 @@ public interface TicketMapper {
    * 按预期状态做条件更新。影响行数为 0 表示状态已被别人改掉。
    */
   int transitionTicket(@Param("ticket") TicketRecord ticket, @Param("expectedStatus") String expectedStatus);
+
+  void markMessageHandoff(@Param("ticketId") String ticketId, @Param("assigneeId") String assigneeId);
 
   int touchUpdatedAt(@Param("ticketId") String ticketId, @Param("updatedAt") LocalDateTime updatedAt);
 

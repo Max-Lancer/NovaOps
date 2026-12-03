@@ -1,6 +1,12 @@
 import { delay, http, HttpResponse, passthrough } from 'msw'
 import type { AuthTokenDto, LoginRequestDto, LoginResponseDto, UserProfile } from '@/types/auth'
 import type { MenuDataDto } from '@/types/menu'
+import type { TicketMessageDraft } from '@/api/ticketMessages'
+import {
+  listMockTicketMessages, listMockTicketMessageSummaries, markMockTicketHandoff,
+  markMockTicketMessagesRead, notifyMockTicketMessageChange, openMockTicketMessageEvents,
+  sendMockTicketMessage, TicketMessageError,
+} from './ticketMessagesMock'
 import { getMockConversation, listMockConversations, openMockChat } from './agentChatMock'
 import { cancelMockTask, confirmMockTask, createMockTask, getMockTask, getMockTaskStats, listMockTasks, openMockTaskStream } from './agentTaskMock'
 import type {
@@ -80,6 +86,18 @@ const fail = (code: number, message: string) => {
     message,
     data: null,
   })
+}
+
+const useTicketMessages = async (request: Request, resolve: (username: string) => unknown) => {
+  if (shouldPassthroughTicketBackend) return passthrough()
+  const session = getSession(request)
+  if (!session) return fail(401, 'token 无效')
+  try {
+    return ok(await resolve(session.username))
+  } catch (reason) {
+    if (reason instanceof TicketMessageError) return fail(reason.code, reason.message)
+    throw reason
+  }
 }
 
 const mockSystemHealth = (fresh = false) => {
@@ -474,6 +492,36 @@ export const handlers = [
     return ticket ? ok(ticket) : fail(404, '工单不存在')
   }),
 
+  http.post('/api/tickets/message-events', ({ request }) => {
+    if (shouldPassthroughTicketBackend) return passthrough()
+    const session = getSession(request)
+    return session ? openMockTicketMessageEvents(ticketActor(session.username).userId) : fail(401, 'token 无效')
+  }),
+
+  http.get('/api/tickets/message-summaries', ({ request }) => useTicketMessages(request, (username) => {
+    const ids = new URL(request.url).searchParams.get('ticketIds')?.split(',').filter(Boolean) ?? []
+    return listMockTicketMessageSummaries(ids, ticketActor(username).userId)
+  })),
+
+  http.get('/api/tickets/:id/messages', ({ request, params }) => useTicketMessages(request, (username) => {
+    const query = new URL(request.url).searchParams
+    const number = (key: string) => query.has(key) ? Number(query.get(key)) : undefined
+    return listMockTicketMessages(String(params.id), ticketActor(username).userId,
+      number('beforeId'), number('afterId'), number('limit') ?? 30)
+  })),
+
+  http.post('/api/tickets/:id/messages', ({ request, params }) => useTicketMessages(request, async (username) => {
+    const draft = await request.json() as TicketMessageDraft
+    const user = getUser(username)
+    return sendMockTicketMessage(String(params.id), ticketActor(username).userId, user?.displayName ?? username, draft)
+  })),
+
+  http.put('/api/tickets/:id/messages/read', ({ request, params }) => useTicketMessages(request, async (username) => {
+    const body = await request.json() as { lastReadId: number }
+    markMockTicketMessagesRead(String(params.id), ticketActor(username).userId, body?.lastReadId)
+    return null
+  })),
+
   http.get('/api/tickets/:id', async ({ request, params }) => {
     if (shouldPassthroughTicketBackend) {
       return passthrough()
@@ -552,6 +600,13 @@ export const handlers = [
       const updated = actionTicket(String(params.id), session.username, payload)
       if (!updated) {
         return fail(404, '工单不存在')
+      }
+      if (payload.action === 'transfer' && updated.assigneeId && updated.assigneeId !== ticket.assigneeId &&
+        updated.assigneeId !== ticket.creatorId) {
+        markMockTicketHandoff(updated.id, updated.assigneeId)
+      }
+      if (updated.status !== ticket.status || updated.assigneeId !== ticket.assigneeId) {
+        notifyMockTicketMessageChange(ticket.creatorId, ticket.assigneeId, updated.assigneeId)
       }
       return ok(updated, '工单流转成功')
     } catch (error) {
