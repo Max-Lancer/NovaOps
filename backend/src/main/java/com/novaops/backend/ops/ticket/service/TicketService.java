@@ -33,6 +33,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -231,6 +232,7 @@ public class TicketService {
       authService.requirePermission(session, requiredPermission);
     }
     String previousStatus = record.getStatus();
+    String previousAssigneeId = record.getAssigneeId();
 
     // 状态机前置校验：非法转移直接拒绝（409），防止跨状态倒退/重复关单/越权流转
     validateTransition(action, previousStatus);
@@ -285,6 +287,10 @@ public class TicketService {
     }
     if (ticketMapper.transitionTicket(record, previousStatus) == 0) {
       throw new BusinessException(409, "工单状态已变化，请刷新后重试");
+    }
+    if ("transfer".equals(action) && !Objects.equals(previousAssigneeId, record.getAssigneeId())
+        && !Objects.equals(record.getCreatorId(), record.getAssigneeId())) {
+      ticketMapper.markMessageHandoff(ticketId, record.getAssigneeId());
     }
     ticketMapper.insertTimeline(buildTimeline(
         record.getId(),

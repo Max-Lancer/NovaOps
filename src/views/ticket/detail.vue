@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import dayjs from 'dayjs'
+import TicketConversation from '@/components/ticket/TicketConversation.vue'
 import { message } from 'ant-design-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { AGENT_CONSOLE } from '@/router/agentRoutes'
@@ -29,6 +30,7 @@ const authStore = useAuthStore()
 const loading = ref(false)
 const actionLoading = ref(false)
 const commentLoading = ref(false)
+const conversationOpen = ref(false)
 const detail = ref<TicketDetailDto | null>(null)
 const comments = ref<TicketCommentDto[]>([])
 const relatedAssets = ref<AssetSimpleDto[]>([])
@@ -69,6 +71,11 @@ const isAssignee = computed(() => {
   const userId = authStore.user?.id
   return Boolean(userId && detail.value?.assigneeId === userId)
 })
+const canOpenConversation = computed(() => Boolean(
+  authStore.user?.id && detail.value?.id === String(route.params.id || '') && detail.value.assigneeId &&
+  (isAssignee.value || detail.value.creatorId === authStore.user.id) &&
+  ['processing', 'review', 'done'].includes(detail.value.status),
+))
 const lacksPermission = (code: string) => !authStore.permissions.includes(code)
 
 const isActionAvailable = (action: TicketActionType) => {
@@ -191,9 +198,12 @@ const downloadAttachment = async (item: TicketAttachmentDto) => {
 watch(
   () => route.params.id,
   () => {
+    conversationOpen.value = false
     void refreshDetail()
   }
 )
+watch(() => authStore.user?.id, () => { conversationOpen.value = false })
+watch(canOpenConversation, (allowed) => { if (!allowed) conversationOpen.value = false })
 
 onMounted(() => {
   void refreshDetail()
@@ -218,6 +228,7 @@ onMounted(() => {
       </template>
       <template #extra>
         <a-space>
+          <a-button v-if="canOpenConversation" size="small" @click="conversationOpen = true">工单沟通</a-button>
           <a-button
             v-if="detail && authStore.permissions.includes('agent:task') && authStore.permissions.includes('ticket:view')"
             size="small"
@@ -357,6 +368,11 @@ onMounted(() => {
       </a-descriptions>
     </a-card>
 
+    <TicketConversation
+      v-if="conversationOpen && canOpenConversation && detail && authStore.user"
+      :key="detail.id + ':' + authStore.user.id" :ticket-id="detail.id" :viewer-id="authStore.user.id"
+      @close="conversationOpen = false"
+    />
     <div class="detail-panels">
       <div class="panel-slot">
       <a-card class="panel-card" title="流转记录" :bordered="false">

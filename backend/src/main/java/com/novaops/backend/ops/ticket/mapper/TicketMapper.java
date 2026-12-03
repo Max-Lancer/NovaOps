@@ -68,6 +68,8 @@ public interface TicketMapper {
    */
   int transitionTicket(@Param("ticket") TicketRecord ticket, @Param("expectedStatus") String expectedStatus);
 
+  void markMessageHandoff(@Param("ticketId") String ticketId, @Param("assigneeId") String assigneeId);
+
   int touchUpdatedAt(@Param("ticketId") String ticketId, @Param("updatedAt") LocalDateTime updatedAt);
 
   void deleteAssetRelations(@Param("ticketId") String ticketId);

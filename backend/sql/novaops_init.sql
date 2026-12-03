@@ -11,6 +11,7 @@ drop table if exists agent_task_step;
 drop table if exists agent_task;
 drop table if exists agent_message;
 drop table if exists agent_conversation;
+drop table if exists biz_ticket_message_read;
 drop table if exists biz_ticket_message;
 drop table if exists biz_ticket_comment;
 drop table if exists biz_ticket_asset_rel;
@@ -290,6 +291,16 @@ create table biz_ticket_message (
   unique key uq_ticket_message_client (ticket_id, author_id, client_message_id),
   constraint fk_ticket_message_ticket foreign key (ticket_id) references biz_ticket (id),
   constraint fk_ticket_message_author foreign key (author_id) references sys_user (id)
+);
+
+create table biz_ticket_message_read (
+  ticket_id varchar(64) not null,
+  user_id varchar(64) not null,
+  last_read_id bigint not null default 0,
+  handoff_pending boolean not null default false,
+  primary key (ticket_id, user_id),
+  constraint fk_ticket_message_read_ticket foreign key (ticket_id) references biz_ticket (id),
+  constraint fk_ticket_message_read_user foreign key (user_id) references sys_user (id)
 );
 
 create table biz_ticket_attachment (
