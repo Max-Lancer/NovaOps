@@ -36,5 +36,6 @@ public interface AssetMapper {
 
   List<AssetLogRecord> listLogs(@Param("assetId") String assetId);
 
-  List<RelatedTicket> listRelatedTickets(@Param("assetId") String assetId);
+  List<RelatedTicket> listRelatedTickets(
+      @Param("assetId") String assetId, @Param("viewerId") String viewerId, @Param("canViewAll") boolean canViewAll);
 }

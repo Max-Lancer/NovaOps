@@ -665,9 +665,9 @@ export const buildTicketMetrics = (startDate?: string, endDate?: string): Dashbo
   }
 }
 
-export const listRelatedTicketsByAsset = (assetId: string): RelatedTicketDto[] => {
+export const listRelatedTicketsByAsset = (assetId: string, assigneeId?: string): RelatedTicketDto[] => {
   const related = tickets
-    .filter((ticket) => ticket.assetIds.includes(assetId))
+    .filter((ticket) => ticket.assetIds.includes(assetId) && (assigneeId === undefined || ticket.assigneeId === assigneeId))
     .sort((a, b) => dayjs(b.updatedAt).valueOf() - dayjs(a.updatedAt).valueOf())
     .slice(0, 8)
     .map((ticket) => ({

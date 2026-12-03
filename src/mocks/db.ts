@@ -143,6 +143,7 @@ const permissionMap: Record<string, string[]> = {
     'asset:view',
     'asset:create',
     'asset:edit',
+    'asset:inspect',
     'asset:claim',
     'asset:scrap',
     'kb:view',
@@ -164,6 +165,7 @@ const permissionMap: Record<string, string[]> = {
     'ticket:advance',
     'ticket:claim:approve',
     'asset:view',
+    'asset:inspect',
     'asset:claim',
     'agent:chat',
     'agent:task',
@@ -178,7 +180,7 @@ const labels: Record<string, string> = {
   'ticket:claim': '待接与我的工单', 'ticket:claim:approve': '审批接单', 'system:observe': '查看系统详情',
   'ticket:assign': '指派工单', 'ticket:transfer': '转派工单', 'ticket:close': '关闭工单', 'ticket:comment': '评论工单',
   'ticket:advance': '提交复核', 'ticket:approve': '复核通过', 'ticket:reject': '驳回复核', 'asset:view': '访问资产',
-  'asset:create': '新增资产', 'asset:edit': '编辑资产', 'asset:claim': '领用与接收资产', 'asset:scrap': '报废资产',
+  'asset:create': '新增资产', 'asset:edit': '编辑资产', 'asset:inspect': '执行资产巡检', 'asset:claim': '领用与接收资产', 'asset:scrap': '报废资产',
   'kb:view': '访问知识库', 'kb:edit': '维护知识库文档', 'agent:chat': '使用智能问答', 'agent:task': '使用智能体任务',
 }
 const groupNames: Record<string, string> = { dashboard: '看板', ticket: '工单', asset: '资产', kb: '知识库', agent: '智能体', system: '系统' }
