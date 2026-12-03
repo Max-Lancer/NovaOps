@@ -47,11 +47,11 @@ function lookup(assetId: string, id: string) {
 
 function project(row: RecordEntry, actor: Actor): InspectionSummary {
   const ticket = row.ticketId ? getTicketDetail(row.ticketId) : undefined
-  const canView = actor.permissions.includes('ticket:view')
+  const canOpenDetail = actor.permissions.includes('ticket:view') || ticket?.assigneeId === actor.userId
   return {
     ...row.summary, hasTicket: Boolean(ticket),
-    ticket: ticket && (canView || ticket.creatorId === actor.userId)
-      ? { id: ticket.id, status: ticket.status, mode: canView ? 'detail' : 'reported' }
+    ticket: ticket && (canOpenDetail || ticket.creatorId === actor.userId)
+      ? { id: ticket.id, status: ticket.status, mode: canOpenDetail ? 'detail' : 'reported' }
       : null,
   }
 }

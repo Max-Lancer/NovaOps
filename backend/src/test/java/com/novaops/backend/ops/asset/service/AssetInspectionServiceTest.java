@@ -112,7 +112,7 @@ class AssetInspectionServiceTest {
 
   @Test
   void convertsAbnormalItemsThroughTheExistingTicketService() {
-    when(inspections.find(ASSET_ID, INSPECTION_ID)).thenReturn(inspection("abnormal"), linked(STAFF.getUserId()));
+    when(inspections.find(ASSET_ID, INSPECTION_ID)).thenReturn(inspection("abnormal"), linked(STAFF.getUserId(), null));
     when(inspections.items(INSPECTION_ID)).thenReturn(List.of(
         new AssetInspectionItem(1, "运行状态", "normal", "稳定"),
         new AssetInspectionItem(2, "端口", "abnormal", "频繁断开")));
@@ -131,7 +131,7 @@ class AssetInspectionServiceTest {
 
   @Test
   void retriesReuseTheExistingTicketAndHideItsDetailsWithoutTicketAccess() {
-    when(inspections.find(ASSET_ID, INSPECTION_ID)).thenReturn(linked("another-operator"));
+    when(inspections.find(ASSET_ID, INSPECTION_ID)).thenReturn(linked("another-operator", null));
     var inspection = service.raiseTicket(STAFF, ASSET_ID, INSPECTION_ID).inspection();
     assertThat(inspection.hasTicket()).isTrue();
     assertThat(inspection.ticket()).isNull();
@@ -156,9 +156,21 @@ class AssetInspectionServiceTest {
     verifyNoInteractions(tickets);
   }
 
-  private AssetInspectionRecord linked(String creatorId) {
+  @Test
+  void exposesTheDetailLinkToTheAssigneeWithoutTheGlobalTicketViewPermission() {
+    var assigned = linked("another-operator", STAFF.getUserId());
+    when(inspections.find(ASSET_ID, INSPECTION_ID)).thenReturn(assigned);
+    when(inspections.list(ASSET_ID, 0, 10)).thenReturn(List.of(assigned));
+
+    var link = service.detail(STAFF, ASSET_ID, INSPECTION_ID).inspection().ticket();
+    assertThat(link.mode()).isEqualTo("detail");
+    assertThat(link.id()).isEqualTo("T-9");
+    assertThat(service.list(STAFF, ASSET_ID, 1).getList().get(0).ticket()).isEqualTo(link);
+  }
+
+  private AssetInspectionRecord linked(String creatorId, String assigneeId) {
     return new AssetInspectionRecord(INSPECTION_ID, "巡检", "abnormal", "运维专员", LocalDateTime.now(),
-        null, null, "T-9", creatorId, "pending");
+        null, null, "T-9", creatorId, assigneeId, "pending");
   }
 
   private void stubPending() {
@@ -174,6 +186,6 @@ class AssetInspectionServiceTest {
 
   private AssetInspectionRecord inspection(String status) {
     return new AssetInspectionRecord(INSPECTION_ID, "巡检", status, "运维专员", LocalDateTime.now(),
-        null, null, null, null, null);
+        null, null, null, null, null, null);
   }
 }
