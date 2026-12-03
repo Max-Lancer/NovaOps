@@ -177,9 +177,11 @@ public class AssetInspectionService {
   private static AssetInspectionResponse response(
       CurrentSession session, AssetInspectionRecord row, boolean canViewTickets) {
     boolean hasTicket = row.ticketId() != null;
-    var ownsTicket = session.getUserId().equals(row.ticketCreatorId());
-    var link = hasTicket && (canViewTickets || ownsTicket)
-        ? new TicketLink(row.ticketId(), row.ticketStatus(), canViewTickets ? "detail" : "reported")
+    String viewerId = session.getUserId();
+    boolean canOpenDetail = canViewTickets || viewerId.equals(row.ticketAssigneeId());
+    boolean canOpenReport = viewerId.equals(row.ticketCreatorId());
+    var link = hasTicket && (canOpenDetail || canOpenReport)
+        ? new TicketLink(row.ticketId(), row.ticketStatus(), canOpenDetail ? "detail" : "reported")
         : null;
     return new AssetInspectionResponse(row.id(), row.title(), row.status(), row.creatorName(),
         DateTimeUtils.toIsoString(row.createdAt()), row.operatorName(), DateTimeUtils.toIsoString(row.completedAt()),

@@ -76,6 +76,11 @@ it('runs inspection to ticket once with default staff permissions and keeps live
   expect(readonlyRow.hasTicket).toBe(true)
   expect(readonlyRow.ticket).toBeNull()
   expect((await call('tom', '/assets/' + assetId)).data.relatedTickets).toEqual([])
+  expect((await call('staff', '/tickets/' + ticket + '/actions', 'POST', { action: 'transfer', assigneeId: 'u-tom' })).code).toBe(0)
+  expect((await call('tom', '/tickets/' + ticket)).code).toBe(0)
+  const assignedLink = { id: ticket, status: 'processing', mode: 'detail' }
+  expect((await call('tom', detail)).data.inspection.ticket).toEqual(assignedLink)
+  expect((await call('tom', path)).data.list[0].ticket).toEqual(assignedLink)
 
   await call('admin', '/assets/' + assetId + '/actions', 'POST', { action: 'scrap' })
   expect((await call('staff', detail)).code).toBe(0)
