@@ -7,10 +7,13 @@ create table if not exists biz_asset_inspection (
   created_at datetime(3) not null,
   completed_by varchar(64) null,
   completed_at datetime(3) null,
+  ticket_id varchar(64) null,
+  unique key uq_inspection_ticket (ticket_id),
   index idx_asset_inspection_history (asset_id, created_at desc, id desc),
   constraint fk_inspection_asset foreign key (asset_id) references biz_asset (id),
   constraint fk_inspection_creator foreign key (created_by) references sys_user (id),
-  constraint fk_inspection_operator foreign key (completed_by) references sys_user (id)
+  constraint fk_inspection_operator foreign key (completed_by) references sys_user (id),
+  constraint fk_inspection_ticket foreign key (ticket_id) references biz_ticket (id)
 );
 
 create table if not exists biz_asset_inspection_item (

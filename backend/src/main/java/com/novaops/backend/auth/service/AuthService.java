@@ -346,8 +346,12 @@ public class AuthService {
   }
 
   /** 校验当前会话是否持有权限码，供无法用注解表达的场景（如工单按动作细分） */
+  public boolean hasPermission(CurrentSession session, String code) {
+    return authMapper.listPermissions(session.getUserId()).contains(code);
+  }
+
   public void requirePermission(CurrentSession session, String code) {
-    if (!authMapper.listPermissions(session.getUserId()).contains(code)) {
+    if (!hasPermission(session, code)) {
       throw new BusinessException(403, "无权限执行该操作");
     }
   }

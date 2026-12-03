@@ -45,6 +45,12 @@ public class AssetInspectionController {
     return ApiResponse.success(service.create(RequestContext.getRequired(), assetId, request));
   }
 
+  @PostMapping("/{inspectionId}/ticket")
+  public ApiResponse<AssetInspectionDetail> raiseTicket(
+      @PathVariable("assetId") String assetId, @PathVariable("inspectionId") String id) {
+    return ApiResponse.success(service.raiseTicket(RequestContext.getRequired(), assetId, id));
+  }
+
   @PostMapping("/{inspectionId}/complete")
   public ApiResponse<AssetInspectionDetail> complete(
       @PathVariable("assetId") String assetId, @PathVariable("inspectionId") String id,
