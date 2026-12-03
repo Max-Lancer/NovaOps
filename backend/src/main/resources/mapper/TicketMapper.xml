@@ -192,6 +192,15 @@
       and status = #{expectedStatus}
   </update>
 
+  <insert id="markMessageHandoff">
+    insert into biz_ticket_message_read (ticket_id, user_id, last_read_id, handoff_pending)
+    values (#{ticketId}, #{assigneeId},
+      (select coalesce(max(id), 0) from biz_ticket_message where ticket_id = #{ticketId}), true)
+    on duplicate key update
+      last_read_id = (select coalesce(max(id), 0) from biz_ticket_message where ticket_id = #{ticketId}),
+      handoff_pending = true
+  </insert>
+
   <update id="touchUpdatedAt">
     update biz_ticket
     set updated_at = #{updatedAt}

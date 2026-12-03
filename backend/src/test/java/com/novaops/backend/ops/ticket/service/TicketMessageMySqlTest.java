@@ -86,6 +86,32 @@ class TicketMessageMySqlTest {
     }
   }
 
+  @Test
+  void summariesPreserveReadCursorAndDistinguishHandoffFromUnread() {
+    try (var context = new AnnotationConfigApplicationContext(DatabaseConfig.class)) {
+      var service = context.getBean(TicketMessageService.class);
+      String id = insertProcessingTicket(context);
+      var first = service.send(OLD, id, request("请补充日志"));
+      var second = service.send(OLD, id, request("请补充时间"));
+      service.markRead(CREATOR, id, second.id());
+      service.markRead(CREATOR, id, first.id());
+      assertThat(service.summaries(CREATOR, java.util.List.of(id)).get(0).unreadCount()).isZero();
+
+      transfer(context, id);
+      assertThat(service.summaries(OLD, java.util.List.of(id))).isEmpty();
+      var handoff = service.summaries(NEXT, java.util.List.of(id)).get(0);
+      assertThat(handoff.handoffPending()).isTrue();
+      assertThat(handoff.unreadCount()).isZero();
+
+      var after = service.send(CREATOR, id, request("错误码 E806"));
+      assertThat(service.summaries(NEXT, java.util.List.of(id)).get(0).unreadCount()).isEqualTo(1);
+      service.markRead(NEXT, id, after.id());
+      var acknowledged = service.summaries(NEXT, java.util.List.of(id)).get(0);
+      assertThat(acknowledged.handoffPending()).isFalse();
+      assertThat(acknowledged.unreadCount()).isZero();
+    }
+  }
+
   private static void runAfterLock(
       AnnotationConfigApplicationContext context, String id, Runnable first, Callable<?> second) throws Exception {
     var pool = Executors.newSingleThreadExecutor();

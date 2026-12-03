@@ -6,6 +6,7 @@ import com.novaops.backend.common.util.DateTimeUtils;
 import com.novaops.backend.ops.ticket.dto.SendTicketMessageRequest;
 import com.novaops.backend.ops.ticket.dto.TicketMessagePage;
 import com.novaops.backend.ops.ticket.dto.TicketMessageResponse;
+import com.novaops.backend.ops.ticket.dto.TicketMessageSummary;
 import com.novaops.backend.ops.ticket.mapper.TicketMapper;
 import com.novaops.backend.ops.ticket.mapper.TicketMessageMapper;
 import com.novaops.backend.ops.ticket.model.TicketMessage;
@@ -13,6 +14,7 @@ import com.novaops.backend.ops.ticket.model.TicketRecord;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -61,6 +63,22 @@ public class TicketMessageService {
     }
     messages.insert(ticketId, authorId, clientMessageId, content, LocalDateTime.now());
     return toResponse(messages.findClientMessage(ticketId, authorId, clientMessageId));
+  }
+
+  @Transactional
+  public void markRead(CurrentSession session, String ticketId, long lastReadId) {
+    lockConversation(session, ticketId);
+    if (lastReadId < 0 || (lastReadId > 0 && !messages.contains(ticketId, lastReadId))) {
+      throw new BusinessException(400, "指定的消息不在当前工单中");
+    }
+    messages.markRead(ticketId, session.getUserId(), lastReadId);
+  }
+
+  public List<TicketMessageSummary> summaries(CurrentSession session, List<String> ticketIds) {
+    if (ticketIds.size() > 100) {
+      throw new BusinessException(400, "一次最多查询 100 张工单");
+    }
+    return ticketIds.isEmpty() ? List.of() : messages.summaries(ticketIds, session.getUserId());
   }
 
   private TicketRecord lockConversation(CurrentSession session, String ticketId) {
