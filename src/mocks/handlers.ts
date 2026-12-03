@@ -1,4 +1,9 @@
 import { delay, http, HttpResponse, passthrough } from 'msw'
+import type { CreateInspection, SubmitInspection } from '@/api/assetInspection'
+import {
+  InspectionError, mockCompleteInspection, mockCreateInspection, mockInspectionDetail,
+  mockInspectionList, mockRaiseInspectionTicket,
+} from './assetInspectionMock'
 import type { AuthTokenDto, LoginRequestDto, LoginResponseDto, UserProfile } from '@/types/auth'
 import type { MenuDataDto } from '@/types/menu'
 import type { TicketMessageDraft } from '@/api/ticketMessages'
@@ -100,6 +105,23 @@ const useTicketMessages = async (request: Request, resolve: (username: string) =
   }
 }
 
+const useAssetInspection = async (
+  request: Request, run: (actor: Parameters<typeof mockInspectionList>[0]) => unknown,
+) => {
+  if (shouldPassthroughTicketBackend) return passthrough()
+  const session = getSession(request)
+  if (!session) return fail(401, 'token 无效')
+  const user = getUser(session.username)
+  try {
+    return ok(await run({
+      ...ticketActor(session.username), username: session.username, displayName: user?.displayName || session.username,
+    }))
+  } catch (error) {
+    if (error instanceof InspectionError) return fail(error.code, error.message)
+    throw error
+  }
+}
+
 const mockSystemHealth = (fresh = false) => {
   const checkedAt = new Date().toISOString()
   const previousAt = new Date(Date.now() - 60 * 60 * 1000).toISOString()
@@ -126,6 +148,11 @@ const ticketActor = (username: string) => {
     permissions: buildUserProfile(username).permissions,
     userId: user?.id || username,
   }
+}
+
+const relatedTicketsForActor = (assetId: string, username: string) => {
+  const actor = ticketActor(username)
+  return listRelatedTicketsByAsset(assetId, actor.permissions.includes('ticket:view') ? undefined : actor.userId)
 }
 
 const ACTION_PERMISSION: Record<string, string> = {
@@ -720,6 +747,17 @@ export const handlers = [
     })
   }),
 
+  http.get('/api/assets/:assetId/inspections', ({ request, params }) => useAssetInspection(request, (actor) =>
+    mockInspectionList(actor, String(params.assetId), Number(new URL(request.url).searchParams.get('page') ?? 1)))),
+  http.get('/api/assets/:assetId/inspections/:id', ({ request, params }) => useAssetInspection(request, (actor) =>
+    mockInspectionDetail(actor, String(params.assetId), String(params.id)))),
+  http.post('/api/assets/:assetId/inspections', ({ request, params }) => useAssetInspection(request, async (actor) =>
+    mockCreateInspection(actor, String(params.assetId), await request.json() as CreateInspection))),
+  http.post('/api/assets/:assetId/inspections/:id/complete', ({ request, params }) => useAssetInspection(request, async (actor) =>
+    mockCompleteInspection(actor, String(params.assetId), String(params.id), await request.json() as SubmitInspection))),
+  http.post('/api/assets/:assetId/inspections/:id/ticket', ({ request, params }) => useAssetInspection(request, (actor) =>
+    mockRaiseInspectionTicket(actor, String(params.assetId), String(params.id)))),
+
   http.get('/api/assets', async ({ request }) => {
     if (shouldPassthroughTicketBackend) return passthrough()
     await delay(220)
@@ -760,13 +798,14 @@ export const handlers = [
     if (!session) {
       return fail(401, 'token 无效')
     }
+    if (!ticketActor(session.username).permissions.includes('asset:view')) return fail(403, '无权限执行该操作')
     const asset = getAssetDetail(String(params.id))
     if (!asset) {
       return fail(404, '资产不存在')
     }
     const detail: AssetDetailDto = {
       ...asset,
-      relatedTickets: listRelatedTicketsByAsset(asset.id),
+      relatedTickets: relatedTicketsForActor(asset.id, session.username),
     }
     return ok(detail)
   }),
@@ -804,7 +843,7 @@ export const handlers = [
     }
     const detail: AssetDetailDto = {
       ...updated,
-      relatedTickets: listRelatedTicketsByAsset(updated.id),
+      relatedTickets: relatedTicketsForActor(updated.id, session.username),
     }
     return ok(detail, '资产更新成功')
   }),
@@ -824,7 +863,7 @@ export const handlers = [
       }
       const detail: AssetDetailDto = {
         ...updated,
-        relatedTickets: listRelatedTicketsByAsset(updated.id),
+        relatedTickets: relatedTicketsForActor(updated.id, session.username),
       }
       return ok(detail, '资产状态更新成功')
     } catch (error) {

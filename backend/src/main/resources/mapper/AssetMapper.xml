@@ -113,6 +113,7 @@
     left join sys_user u on u.id = t.assignee_id
     inner join biz_ticket_asset_rel r on r.ticket_id = t.id
     where r.asset_id = #{assetId}
+    <if test="!canViewAll">and t.assignee_id = #{viewerId,jdbcType=VARCHAR}</if>
     order by t.updated_at desc
     limit 8
   </select>
