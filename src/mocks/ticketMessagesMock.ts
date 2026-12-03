@@ -1,6 +1,7 @@
 import type {
   TicketMessage, TicketMessageDraft, TicketMessagePage, TicketMessageSummary,
 } from '@/api/ticketMessages'
+import { mockSseResponse, type MockSseWriter } from './agentMockSse'
 import { getTicketDetail } from './ticketDb'
 
 export class TicketMessageError extends Error {
@@ -14,7 +15,29 @@ export class TicketMessageError extends Error {
 
 const history = new Map<string, Array<TicketMessage & { clientMessageId: string }>>()
 const readStates = new Map<string, { lastReadId: number; handoffPending: boolean }>()
+type TicketMessageEvent = 'ready' | 'updated'
+const subscriptions = new Map<string, Set<MockSseWriter<TicketMessageEvent>>>()
 let lastId = 0
+
+export function openMockTicketMessageEvents(userId: string) {
+  return mockSseResponse<TicketMessageEvent>((writer) => {
+    const listeners = subscriptions.get(userId) ?? new Set<MockSseWriter<TicketMessageEvent>>()
+    listeners.add(writer)
+    subscriptions.set(userId, listeners)
+    writer.send('ready', {})
+    return () => {
+      listeners.delete(writer)
+      if (listeners.size === 0) subscriptions.delete(userId)
+    }
+  })
+}
+
+export function notifyMockTicketMessageChange(...users: (string | undefined)[]) {
+  for (const user of new Set(users)) {
+    if (!user) continue
+    subscriptions.get(user)?.forEach((writer) => { writer.send('updated', {}) })
+  }
+}
 const storageKey = (ticketId: string, userId: string) => JSON.stringify([ticketId, userId])
 const rows = (ticketId: string) => history.get(ticketId) ?? []
 const canSend = (status: string) => status === 'processing' || status === 'review'
@@ -71,6 +94,7 @@ export function sendMockTicketMessage(
     clientMessageId: draft.clientMessageId, createdAt: new Date().toISOString() }
   items.push(item)
   history.set(ticketId, items)
+  notifyMockTicketMessageChange(ticket.creatorId, ticket.assigneeId)
   return toResponse(item)
 }
 

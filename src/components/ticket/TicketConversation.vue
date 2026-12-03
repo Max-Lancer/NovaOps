@@ -5,6 +5,7 @@ import {
   getTicketMessages, markTicketMessagesRead, sendTicketMessage,
   type TicketMessage, type TicketMessageDraft,
 } from '@/api/ticketMessages'
+import { useTicketMessageUpdates } from '@/views/ticket/useTicketMessageUpdates'
 import { getAuthSessionVersion } from '@/utils/request/token'
 
 const props = defineProps<{ ticketId: string; viewerId: string }>()
@@ -23,6 +24,7 @@ const sessionVersion = getAuthSessionVersion()
 let failedDraft: TicketMessageDraft | undefined
 let markedId = -1
 let markingId = -1
+let refreshQueued = false
 
 const isCurrent = () => !controller.signal.aborted && sessionVersion === getAuthSessionVersion()
 const atLatest = () => !scrollbox.value ||
@@ -62,31 +64,54 @@ const moveToLatest = async () => {
   await markDisplayed()
 }
 
-const load = async (mode: 'latest' | 'older' = 'latest') => {
-  if (!isCurrent() || busy.value) return
+const load = async (mode: 'latest' | 'older' | 'catch-up' = 'latest') => {
+  if (!isCurrent()) return
+  if (busy.value) {
+    if (mode === 'catch-up') refreshQueued = true
+    return
+  }
   busy.value = true
   error.value = ''
   try {
-    const beforeId = mode === 'older' ? messages.value[0]?.id : undefined
-    const height = scrollbox.value?.scrollHeight ?? 0
-    const top = scrollbox.value?.scrollTop ?? 0
-    const page = await getTicketMessages(props.ticketId, { beforeId }, controller.signal)
-    if (!isCurrent()) return
-    canSend.value = page.canSend
-    moreHistory.value = page.hasMore
-    ready.value = true
-    if (mode === 'older') {
-      messages.value = [...page.messages, ...messages.value]
-      await nextTick()
-      if (scrollbox.value) scrollbox.value.scrollTop = top + scrollbox.value.scrollHeight - height
+    const catchUp = mode === 'catch-up' && ready.value
+    const shouldScroll = !catchUp || atLatest()
+    if (catchUp) {
+      let more = false
+      do {
+        const afterId = messages.value[messages.value.length - 1]?.id ?? 0
+        const page = await getTicketMessages(props.ticketId, { afterId }, controller.signal)
+        if (!isCurrent()) return
+        canSend.value = page.canSend
+        const added = page.messages.filter((message) => message.id > afterId)
+        messages.value = [...messages.value, ...added]
+        more = page.hasMore && added.length > 0
+      } while (more)
     } else {
+      const beforeId = mode === 'older' ? messages.value[0]?.id : undefined
+      const height = scrollbox.value?.scrollHeight ?? 0
+      const top = scrollbox.value?.scrollTop ?? 0
+      const page = await getTicketMessages(props.ticketId, { beforeId }, controller.signal)
+      if (!isCurrent()) return
+      canSend.value = page.canSend
+      moreHistory.value = page.hasMore
+      ready.value = true
+      if (mode === 'older') {
+        messages.value = [...page.messages, ...messages.value]
+        await nextTick()
+        if (scrollbox.value) scrollbox.value.scrollTop = top + scrollbox.value.scrollHeight - height
+        return
+      }
       messages.value = page.messages
-      await moveToLatest()
     }
+    if (shouldScroll) await moveToLatest()
   } catch (reason) {
     setError(reason)
   } finally {
     busy.value = false
+    if (refreshQueued) {
+      refreshQueued = false
+      void load('catch-up')
+    }
   }
 }
 
@@ -102,7 +127,7 @@ const submit = async () => {
     if (!isCurrent()) return
     failedDraft = undefined
     content.value = ''
-    await load()
+    await load('catch-up')
   } catch (reason) {
     setError(reason)
   } finally {
@@ -117,17 +142,18 @@ watch(() => props.viewerId, () => {
   emit('close')
 })
 onMounted(() => { void load() })
+useTicketMessageUpdates(() => props.viewerId, () => { void load('catch-up') })
 onUnmounted(() => { controller.abort() })
 </script>
 
 <template>
   <a-drawer
-    open title="工单沟通" width="min(100vw, 520px)"
+    open title="工单沟通" width="min(100vw, 520px)" :root-style="{ zIndex: 1100 }"
     :body-style="{ padding: '16px 20px', display: 'flex', flexDirection: 'column' }"
     @close="emit('close')"
   >
     <template #extra>
-      <a-button type="link" :loading="busy" @click="load()">刷新</a-button>
+      <a-button type="link" :loading="busy" @click="load('catch-up')">刷新</a-button>
     </template>
     <a-alert v-if="error" class="conversation-error" :message="error" type="warning" show-icon />
     <div ref="scrollbox" class="conversation-history" aria-label="沟通记录" @scroll.passive="markDisplayed">

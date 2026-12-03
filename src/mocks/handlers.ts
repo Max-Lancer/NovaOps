@@ -4,7 +4,8 @@ import type { MenuDataDto } from '@/types/menu'
 import type { TicketMessageDraft } from '@/api/ticketMessages'
 import {
   listMockTicketMessages, listMockTicketMessageSummaries, markMockTicketHandoff,
-  markMockTicketMessagesRead, sendMockTicketMessage, TicketMessageError,
+  markMockTicketMessagesRead, notifyMockTicketMessageChange, openMockTicketMessageEvents,
+  sendMockTicketMessage, TicketMessageError,
 } from './ticketMessagesMock'
 import { getMockConversation, listMockConversations, openMockChat } from './agentChatMock'
 import { cancelMockTask, confirmMockTask, createMockTask, getMockTask, getMockTaskStats, listMockTasks, openMockTaskStream } from './agentTaskMock'
@@ -491,6 +492,12 @@ export const handlers = [
     return ticket ? ok(ticket) : fail(404, '工单不存在')
   }),
 
+  http.post('/api/tickets/message-events', ({ request }) => {
+    if (shouldPassthroughTicketBackend) return passthrough()
+    const session = getSession(request)
+    return session ? openMockTicketMessageEvents(ticketActor(session.username).userId) : fail(401, 'token 无效')
+  }),
+
   http.get('/api/tickets/message-summaries', ({ request }) => useTicketMessages(request, (username) => {
     const ids = new URL(request.url).searchParams.get('ticketIds')?.split(',').filter(Boolean) ?? []
     return listMockTicketMessageSummaries(ids, ticketActor(username).userId)
@@ -597,6 +604,9 @@ export const handlers = [
       if (payload.action === 'transfer' && updated.assigneeId && updated.assigneeId !== ticket.assigneeId &&
         updated.assigneeId !== ticket.creatorId) {
         markMockTicketHandoff(updated.id, updated.assigneeId)
+      }
+      if (updated.status !== ticket.status || updated.assigneeId !== ticket.assigneeId) {
+        notifyMockTicketMessageChange(ticket.creatorId, ticket.assigneeId, updated.assigneeId)
       }
       return ok(updated, '工单流转成功')
     } catch (error) {

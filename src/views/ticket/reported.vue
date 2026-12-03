@@ -6,6 +6,7 @@ import TicketConversation from '@/components/ticket/TicketConversation.vue'
 import TicketMessageBadges from '@/components/ticket/TicketMessageBadges.vue'
 import { useAuthStore } from '@/store/auth'
 import { getAuthSessionVersion } from '@/utils/request/token'
+import { useTicketMessageUpdates } from './useTicketMessageUpdates'
 import { useTicketMessageSummaries } from './useTicketMessageSummaries'
 import type { ReportedTicketDto, TicketStatus } from '@/types/ticket'
 
@@ -33,15 +34,17 @@ const page = computed(() => {
 })
 const formatTime = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false })
 
-const load = async () => {
+const load = async (background = false) => {
   if (route.name !== 'ReportedTickets') return
   const current = ++request
   const session = getAuthSessionVersion()
   const isCurrent = () => current === request && session === getAuthSessionVersion() && route.name === 'ReportedTickets'
   const id = reportId.value
-  loading.value = true
-  error.value = ''
-  report.value = undefined
+  if (!background) {
+    loading.value = true
+    error.value = ''
+    report.value = undefined
+  }
   try {
     if (id) {
       const detail = await getReportedTicketApi(id)
@@ -55,7 +58,7 @@ const load = async () => {
       }
     }
   } catch (reason) {
-    if (isCurrent()) error.value = (reason as Error).message || '报修记录加载失败'
+    if (isCurrent() && !background) error.value = (reason as Error).message || '报修记录加载失败'
   } finally {
     if (isCurrent()) loading.value = false
   }
@@ -74,6 +77,10 @@ watch(() => auth.user?.id, () => {
 })
 onActivated(() => { if (!loading.value) void load() })
 onDeactivated(() => { conversationOpen.value = false })
+useTicketMessageUpdates(() => auth.user?.id, () => {
+  if (reportId.value && !conversationOpen.value) void load(true)
+  if (!reportId.value) void loadSummaries(items.value.map((item) => item.id))
+})
 </script>
 
 <template>
@@ -82,7 +89,7 @@ onDeactivated(() => { conversationOpen.value = false })
       <a-button v-if="reportId" type="link" @click="openReport()">返回列表</a-button>
     </template>
     <a-alert v-if="error" :message="error" type="error" show-icon>
-      <template #action><a-button size="small" @click="load">重试</a-button></template>
+      <template #action><a-button size="small" @click="load()">重试</a-button></template>
     </a-alert>
     <template v-else-if="report">
       <h2>{{ report.title }}</h2>

@@ -1,4 +1,12 @@
 import request from '@/utils/request'
+import { streamSse } from '@/utils/sse'
+
+type TicketMessageSignal = 'ready' | 'updated' | 'heartbeat'
+
+export const streamTicketMessageEvents = (onEvent: (event: TicketMessageSignal) => void, signal: AbortSignal) =>
+  streamSse<TicketMessageSignal>('/tickets/message-events', {}, onEvent, signal, true, {
+    events: ['ready', 'updated', 'heartbeat'], serviceName: '工单消息',
+  })
 
 export interface TicketMessage {
   id: number

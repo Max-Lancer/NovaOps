@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { getTicketMessages, markTicketMessagesRead, sendTicketMessage } from '@/api/ticketMessages'
+import { getTicketMessages, markTicketMessagesRead, sendTicketMessage, streamTicketMessageEvents } from '@/api/ticketMessages'
 import { advanceAuthSession } from '@/utils/request/token'
 import TicketConversation from './TicketConversation.vue'
 
@@ -8,6 +8,7 @@ vi.mock('@/api/ticketMessages', () => ({
   getTicketMessages: vi.fn(),
   markTicketMessagesRead: vi.fn(),
   sendTicketMessage: vi.fn(),
+  streamTicketMessageEvents: vi.fn(),
 }))
 
 const oldMessage = {
@@ -32,6 +33,9 @@ const view = () => mount(TicketConversation, {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(streamTicketMessageEvents).mockImplementation((_onEvent, signal) => new Promise<void>((done) => {
+    signal.addEventListener('abort', () => done(), { once: true })
+  }))
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
   vi.mocked(getTicketMessages).mockResolvedValue({ messages: [oldMessage], canSend: true, hasMore: false })
   vi.mocked(markTicketMessagesRead).mockResolvedValue(undefined)
@@ -67,6 +71,30 @@ it('clears the old conversation when the server revokes access', async () => {
   expect(wrapper.text()).not.toContain(oldMessage.content)
   expect(wrapper.find('textarea').exists()).toBe(false)
   wrapper.unmount()
+})
+
+it('uses the last persisted id to recover omitted and duplicate notifications', async () => {
+  const wrapper = view()
+  await flushPromises()
+  const [notify, signal] = vi.mocked(streamTicketMessageEvents).mock.calls[0]!
+  const next = { ...oldMessage, id: 8, content: '第一条漏掉的更新' }
+  const last = { ...oldMessage, id: 10, content: '第二条漏掉的更新' }
+  vi.mocked(getTicketMessages)
+    .mockResolvedValueOnce({ messages: [next], canSend: true, hasMore: true })
+    .mockResolvedValueOnce({ messages: [last], canSend: true, hasMore: false })
+    .mockResolvedValue({ messages: [], canSend: true, hasMore: false })
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  notify('updated')
+  notify('updated')
+  await flushPromises()
+  expect(getTicketMessages).toHaveBeenCalledWith('ticket-1', { afterId: 5 }, expect.any(AbortSignal))
+  expect(getTicketMessages).toHaveBeenCalledWith('ticket-1', { afterId: 8 }, expect.any(AbortSignal))
+  expect(getTicketMessages).toHaveBeenCalledWith('ticket-1', { afterId: 10 }, expect.any(AbortSignal))
+  expect(wrapper.findAll('li').map((item) => item.get('p').text()))
+    .toEqual([oldMessage.content, next.content, last.content])
+  wrapper.unmount()
+  expect(signal.aborted).toBe(true)
 })
 
 it('discards a response that arrives after the login session changed', async () => {

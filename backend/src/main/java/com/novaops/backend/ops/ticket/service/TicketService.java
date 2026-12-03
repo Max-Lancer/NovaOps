@@ -34,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,11 +47,14 @@ public class TicketService {
   private final TicketMapper ticketMapper;
   private final AuthService authService;
   private final TicketAttachmentStorage attachmentStorage;
+  private final ApplicationEventPublisher events;
 
-  public TicketService(TicketMapper ticketMapper, AuthService authService, TicketAttachmentStorage attachmentStorage) {
+  public TicketService(TicketMapper ticketMapper, AuthService authService, TicketAttachmentStorage attachmentStorage,
+      ApplicationEventPublisher events) {
     this.ticketMapper = ticketMapper;
     this.authService = authService;
     this.attachmentStorage = attachmentStorage;
+    this.events = events;
   }
 
   public PageResult<TicketListItemResponse> list(CurrentSession session, TicketListQuery query) {
@@ -301,6 +305,10 @@ public class TicketService {
         record.getStatus(),
         record.getUpdatedAt()
     ));
+    if (!Objects.equals(previousAssigneeId, record.getAssigneeId()) || !previousStatus.equals(record.getStatus())) {
+      events.publishEvent(TicketConversationChanged.forUsers(
+          record.getCreatorId(), previousAssigneeId, record.getAssigneeId()));
+    }
 
     return buildDetail(ticketMapper.findTicket(record.getId()));
   }

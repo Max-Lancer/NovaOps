@@ -18,6 +18,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.context.ApplicationEventPublisher;
 
 class TicketMessageServiceTest {
   private static final String TICKET = "TK-1";
@@ -27,7 +28,7 @@ class TicketMessageServiceTest {
   private static final CurrentSession STRANGER = new CurrentSession("other", "admin", "管理员");
   private final TicketMapper tickets = mock(TicketMapper.class);
   private final TicketMessageMapper messages = mock(TicketMessageMapper.class);
-  private final TicketMessageService service = new TicketMessageService(tickets, messages);
+  private final TicketMessageService service = new TicketMessageService(tickets, messages, mock(ApplicationEventPublisher.class));
 
   @Test
   void listChecksParticipantBeforeReadingMessages() {
