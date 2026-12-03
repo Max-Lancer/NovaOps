@@ -217,6 +217,7 @@ public class AuthService {
       new PermissionOption("asset:view", "访问资产", "资产"),
       new PermissionOption("asset:create", "新增资产", "资产"),
       new PermissionOption("asset:edit", "编辑资产", "资产"),
+      new PermissionOption("asset:inspect", "执行资产巡检", "资产"),
       new PermissionOption("asset:claim", "领用与接收资产", "资产"),
       new PermissionOption("asset:scrap", "报废资产", "资产"),
       new PermissionOption("kb:view", "访问知识库", "知识库"),

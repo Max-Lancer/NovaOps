@@ -24,6 +24,8 @@ public interface AssetMapper {
 
   AssetRecord findAsset(@Param("id") String id);
 
+  AssetRecord lockAsset(@Param("id") String id);
+
   void insertAsset(AssetRecord record);
 
   int updateAsset(AssetRecord record);
