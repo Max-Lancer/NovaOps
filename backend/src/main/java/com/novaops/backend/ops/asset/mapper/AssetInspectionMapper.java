@@ -21,6 +21,8 @@ public interface AssetInspectionMapper {
   void setResult(
       @Param("inspectionId") String inspectionId, @Param("itemNo") int itemNo,
       @Param("result") String result, @Param("note") String note);
+  int attachTicket(@Param("inspectionId") String inspectionId, @Param("ticketId") String ticketId);
+
   int complete(
       @Param("inspectionId") String inspectionId, @Param("status") String status,
       @Param("completedBy") String completedBy, @Param("at") LocalDateTime at);

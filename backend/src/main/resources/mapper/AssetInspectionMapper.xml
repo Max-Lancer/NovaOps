@@ -5,10 +5,12 @@
 <mapper namespace="com.novaops.backend.ops.asset.mapper.AssetInspectionMapper">
   <sql id="inspectionRows">
     select i.id, i.title, i.status, creator.display_name as creator_name, i.created_at,
-           operator.display_name as operator_name, i.completed_at
+           operator.display_name as operator_name, i.completed_at,
+           t.id as ticket_id, t.creator_id as ticket_creator_id, t.status as ticket_status
     from biz_asset_inspection i
     join sys_user creator on creator.id = i.created_by
     left join sys_user operator on operator.id = i.completed_by
+    left join biz_ticket t on t.id = i.ticket_id
   </sql>
 
   <select id="count" resultType="long">
@@ -49,6 +51,11 @@
   <update id="setResult">
     update biz_asset_inspection_item set result = #{result}, note = #{note,jdbcType=VARCHAR}
     where inspection_id = #{inspectionId} and item_no = #{itemNo}
+  </update>
+
+  <update id="attachTicket">
+    update biz_asset_inspection set ticket_id = #{ticketId}
+    where id = #{inspectionId} and status = 'abnormal' and ticket_id is null
   </update>
 
   <update id="complete">

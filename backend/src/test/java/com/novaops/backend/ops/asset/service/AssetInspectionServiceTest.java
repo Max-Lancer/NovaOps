@@ -2,9 +2,11 @@ package com.novaops.backend.ops.asset.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -19,11 +21,14 @@ import com.novaops.backend.ops.asset.mapper.AssetMapper;
 import com.novaops.backend.ops.asset.model.AssetInspectionItem;
 import com.novaops.backend.ops.asset.model.AssetInspectionRecord;
 import com.novaops.backend.ops.asset.model.AssetRecord;
+import com.novaops.backend.ops.ticket.dto.CreateTicketRequest;
+import com.novaops.backend.ops.ticket.dto.TicketDetailResponse;
+import com.novaops.backend.ops.ticket.service.TicketService;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentMatchers;
+import org.mockito.ArgumentCaptor;
 
 class AssetInspectionServiceTest {
   private static final String ASSET_ID = "asset-1";
@@ -32,13 +37,16 @@ class AssetInspectionServiceTest {
   private final AssetMapper assets = mock(AssetMapper.class);
   private final AssetInspectionMapper inspections = mock(AssetInspectionMapper.class);
   private final AuthService auth = mock(AuthService.class);
-  private final AssetInspectionService service = new AssetInspectionService(assets, inspections, auth);
+  private final TicketService tickets = mock(TicketService.class);
+  private final AssetInspectionService service = new AssetInspectionService(assets, inspections, auth, tickets);
   private final AssetRecord asset = new AssetRecord();
 
   @BeforeEach
   void setup() {
     asset.setId(ASSET_ID);
     asset.setStatus("in_use");
+    asset.setName("二楼交换机");
+    asset.setAssetNo("ASSET-1");
     when(assets.findAsset(ASSET_ID)).thenReturn(asset);
     when(assets.lockAsset(ASSET_ID)).thenReturn(asset);
   }
@@ -93,13 +101,64 @@ class AssetInspectionServiceTest {
   void derivesAbnormalStatusFromValidatedItemResults() {
     stubPending();
     when(inspections.find(ASSET_ID, INSPECTION_ID)).thenReturn(inspection("pending"), inspection("abnormal"));
-    when(inspections.complete(eq(INSPECTION_ID), eq("abnormal"), eq(STAFF.getUserId()), ArgumentMatchers.any()))
+    when(inspections.complete(eq(INSPECTION_ID), eq("abnormal"), eq(STAFF.getUserId()), any()))
         .thenReturn(1);
 
     var detail = service.complete(STAFF, ASSET_ID, INSPECTION_ID,
         new CompleteAssetInspectionRequest(List.of(new ItemResult(1, "abnormal", " 端口告警 "))));
     assertThat(detail.inspection().status()).isEqualTo("abnormal");
-    org.mockito.Mockito.verify(inspections).setResult(INSPECTION_ID, 1, "abnormal", "端口告警");
+    verify(inspections).setResult(INSPECTION_ID, 1, "abnormal", "端口告警");
+  }
+
+  @Test
+  void convertsAbnormalItemsThroughTheExistingTicketService() {
+    when(inspections.find(ASSET_ID, INSPECTION_ID)).thenReturn(inspection("abnormal"), linked(STAFF.getUserId()));
+    when(inspections.items(INSPECTION_ID)).thenReturn(List.of(
+        new AssetInspectionItem(1, "运行状态", "normal", "稳定"),
+        new AssetInspectionItem(2, "端口", "abnormal", "频繁断开")));
+    var created = new TicketDetailResponse();
+    created.setId("T-9");
+    when(tickets.create(eq(STAFF), any())).thenReturn(created);
+    when(inspections.attachTicket(INSPECTION_ID, "T-9")).thenReturn(1);
+
+    assertThat(service.raiseTicket(STAFF, ASSET_ID, INSPECTION_ID).inspection().ticket().mode())
+        .isEqualTo("reported");
+    var request = ArgumentCaptor.forClass(CreateTicketRequest.class);
+    verify(tickets).create(eq(STAFF), request.capture());
+    assertThat(request.getValue().getAssetIds()).containsExactly(ASSET_ID);
+    assertThat(request.getValue().getDescription()).contains(INSPECTION_ID, "频繁断开").doesNotContain("稳定");
+  }
+
+  @Test
+  void retriesReuseTheExistingTicketAndHideItsDetailsWithoutTicketAccess() {
+    when(inspections.find(ASSET_ID, INSPECTION_ID)).thenReturn(linked("another-operator"));
+    var inspection = service.raiseTicket(STAFF, ASSET_ID, INSPECTION_ID).inspection();
+    assertThat(inspection.hasTicket()).isTrue();
+    assertThat(inspection.ticket()).isNull();
+    verifyNoInteractions(tickets);
+  }
+
+  @Test
+  void requiresTicketPermissionAndCompletedAbnormalStateBeforeCreation() {
+    doThrow(new BusinessException(403, "无权限")).when(auth).requirePermission(STAFF, "ticket:create");
+    assertThatThrownBy(() -> service.raiseTicket(STAFF, ASSET_ID, INSPECTION_ID))
+        .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(403));
+    verifyNoInteractions(tickets, inspections);
+  }
+
+  @Test
+  void refusesToCreateTicketsForNormalOrPendingInspections() {
+    when(inspections.find(ASSET_ID, INSPECTION_ID)).thenReturn(inspection("pending"), inspection("normal"));
+    for (int attempt = 0; attempt < 2; attempt++) {
+      assertThatThrownBy(() -> service.raiseTicket(STAFF, ASSET_ID, INSPECTION_ID))
+          .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(409));
+    }
+    verifyNoInteractions(tickets);
+  }
+
+  private AssetInspectionRecord linked(String creatorId) {
+    return new AssetInspectionRecord(INSPECTION_ID, "巡检", "abnormal", "运维专员", LocalDateTime.now(),
+        null, null, "T-9", creatorId, "pending");
   }
 
   private void stubPending() {
@@ -114,6 +173,7 @@ class AssetInspectionServiceTest {
   }
 
   private AssetInspectionRecord inspection(String status) {
-    return new AssetInspectionRecord(INSPECTION_ID, "巡检", status, "运维专员", LocalDateTime.now(), null, null);
+    return new AssetInspectionRecord(INSPECTION_ID, "巡检", status, "运维专员", LocalDateTime.now(),
+        null, null, null, null, null);
   }
 }
