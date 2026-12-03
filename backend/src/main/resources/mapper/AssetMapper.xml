@@ -51,6 +51,13 @@
     limit 1
   </select>
 
+  <select id="lockAsset" resultType="com.novaops.backend.ops.asset.model.AssetRecord">
+    select id, name, asset_no, status
+    from biz_asset
+    where id = #{id} and deleted = 0
+    for update
+  </select>
+
   <insert id="insertAsset" parameterType="com.novaops.backend.ops.asset.model.AssetRecord">
     insert into biz_asset (
       id, asset_no, name, type, status, owner_id, location,
