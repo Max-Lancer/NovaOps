@@ -2,7 +2,7 @@
   "source": {
     "title": "合成检索测试材料",
     "documentId": "smoke-doc",
-    "localPath": "eval/rag/smoke/source.md",
+    "localPath": "eval/rag/smoke/source.txt",
     "sha256": "39c5f02a07b81aa42ea353b019b67d42b3dc8f17b874a1cd77765366b0ca3369"
   },
   "cases": [

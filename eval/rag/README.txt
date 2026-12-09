@@ -73,4 +73,4 @@ mvn -B -o -gs mvn-settings.xml '-Dtest=QuestionRouterTest,RagPipelineTest,Citati
 
 ## 仓库内合成 smoke 测试
 
-在仓库根目录运行 `python -X utf8 -m unittest discover -s eval/rag`。smoke/source.md 与 smoke/seeds.json 使用独立的文档 ID、证据和 SHA-256。测试离线核对原文、模拟检索和 SSE，并检查回查检索不可用时的独立计数 fallback_failed。真实评估待补冻结手册原文、已索引的同源文档、可访问的模型与服务、授权令牌及两次采样报告。
+在仓库根目录运行 `python -X utf8 -m unittest discover -s eval/rag`。smoke/source.txt 与 smoke/seeds.json 使用独立的文档 ID、证据和 SHA-256。测试离线核对原文、模拟检索和 SSE，并检查回查检索不可用时的独立计数 fallback_failed。真实评估待补冻结手册原文、已索引的同源文档、可访问的模型与服务、授权令牌及两次采样报告。
