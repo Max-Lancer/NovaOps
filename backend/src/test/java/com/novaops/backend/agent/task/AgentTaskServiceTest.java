@@ -49,10 +49,12 @@ import com.novaops.backend.common.security.CurrentSession;
 import com.novaops.backend.ops.ticket.dto.TicketDetailResponse;
 import com.novaops.backend.ops.ticket.service.TicketService;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -307,13 +309,35 @@ class AgentTaskServiceTest {
 
   /** 真实引擎 + 挂起写工具的服务：任务创建后停在等待确认状态。 */
   private AgentTaskService pausedService() {
+    return pausedService(Runnable::run);
+  }
+
+  private AgentTaskService pausedService(Executor executor) {
     ToolRegistry registry = new ToolRegistry(List.of(new PausingWriteTool()));
     AgentTaskEngine realEngine = new AgentTaskEngine(
         registry, new PausePlanGateway(), new EngineConfig(10, 2, 2000, 20, 1),
         Runnable::run, new ObjectMapper());
     return new AgentTaskService(
         realEngine, registry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), ticketService, Runnable::run);
+        new ObjectMapper(), ticketService, executor);
+  }
+
+  @Test
+  void rejectionConsumesConfirmationBeforeQueuedResume() {
+    var queue = new ArrayDeque<Runnable>();
+    var service = pausedService(queue::add);
+    String id = (String) service.create(session, "挂起任务").get("taskId");
+    queue.remove().run();
+    var live = service.sessionIfPresent(id);
+    String confirmation = live.state().pendingConfirmationId();
+    assertNotNull(confirmation);
+    service.confirm(session, id, confirmation, false);
+    assertThrows(BusinessException.class, () -> service.confirm(session, id, confirmation, true));
+    assertThrows(BusinessException.class, () -> service.confirm(session, id, confirmation, false));
+    assertEquals(1, queue.size());
+    queue.remove().run();
+    assertTrue(live.isTerminal());
+    assertEquals(StepOutcome.SKIPPED, live.state().outcomes().get(0).status());
   }
 
   @Test
