@@ -30,7 +30,7 @@ class RagEvaluationTest(unittest.TestCase):
         }
 
     def test_smoke_source_matches_its_own_labels(self):
-        run.verify_labels(self.seeds["source"], self.seeds["cases"], run.SEEDS_PATH.parent / "smoke/source.md")
+        run.verify_labels(self.seeds["source"], self.seeds["cases"], run.SEEDS_PATH.parent / "smoke/source.txt")
 
     def test_second_retrieval_failure_excluded_from_quality(self):
         baseline, variant, seed_hash = self.comparable_runs()
