@@ -5,9 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.novaops.backend.ops.ticket.model.TicketDeadline;
 import com.novaops.backend.ops.ticket.model.TicketRecord;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.LocalDateTime;
+import java.util.Map;
+import java.util.List;
+import org.apache.ibatis.scripting.defaults.DefaultParameterHandler;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.datasource.unpooled.UnpooledDataSource;
 import org.apache.ibatis.mapping.Environment;
@@ -36,6 +41,7 @@ class TicketDeadlineMapperTest {
             due_date timestamp, created_at timestamp, updated_at timestamp, done_at timestamp
           )
           """);
+      sql.execute(Files.readString(Path.of("sql/migration_ticket_due_date.sql")));
       sql.execute("create table sys_user (id varchar(40) primary key, display_name varchar(40))");
       sql.execute("""
           insert into biz_ticket (id, status, due_date) values
@@ -54,6 +60,20 @@ class TicketDeadlineMapperTest {
       var asOf = LocalDateTime.parse("2026-07-01T09:00:00");
       var overdue = TicketDeadline.forFilter("overdue", asOf);
       var soon = TicketDeadline.forFilter("due-soon", asOf);
+      for (var deadline : List.of(overdue, soon)) {
+        var params = Map.of("deadline", deadline, "limit", 10, "offset", 0);
+        for (String query : List.of("countTickets", "queryTickets")) {
+          var statement = configuration.getMappedStatement(TicketMapper.class.getName() + "." + query);
+          var bound = statement.getBoundSql(params);
+          try (var explain = session.getConnection().prepareStatement("explain " + bound.getSql())) {
+            new DefaultParameterHandler(statement, params, bound).setParameters(explain);
+            try (var plan = explain.executeQuery()) {
+              assertThat(plan.next()).isTrue();
+              assertThat(plan.getString(1)).containsIgnoringCase("idx_ticket_due_date");
+            }
+          }
+        }
+      }
       assertThat(mapper.countTickets(null, null, null, null, null, overdue)).isEqualTo(2);
       assertThat(mapper.queryTickets(null, null, null, null, null, overdue, 0, 10))
           .extracting(TicketRecord::getId).containsExactly("oldest", "overdue");

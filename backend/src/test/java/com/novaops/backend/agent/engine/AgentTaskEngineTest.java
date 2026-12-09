@@ -3,6 +3,7 @@ package com.novaops.backend.agent.engine;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -449,8 +450,9 @@ class AgentTaskEngineTest {
     state.confirmApproved();
     PlannedStep replanned = new PlannedStep(1, "test.write", Map.of("id", "A-1"), "原计划");
 
-    assertTrue(state.isConfirmed(approved));
-    assertFalse(state.isConfirmed(replanned));
+    assertFalse(state.consumeApproval(replanned));
+    assertTrue(state.consumeApproval(approved));
+    assertFalse(state.consumeApproval(approved));
   }
 
   @Test
@@ -496,7 +498,11 @@ class AgentTaskEngineTest {
     List<EngineEvent> firstRun = run(engine, state);
     assertEquals(EngineResult.Phase.AWAITING_CONFIRMATION, lastPhase(firstRun));
 
+    assertNotNull(state.pendingConfirmationId());
     state.confirmDenied();
+    assertNull(state.pendingConfirmationId());
+    assertNull(state.pendingStep());
+    assertTrue(state.isDenialPending());
     List<EngineEvent> secondRun = run(engine, state);
 
     assertEquals(EngineResult.Phase.COMPLETED, lastPhase(secondRun));
