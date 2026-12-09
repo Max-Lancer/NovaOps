@@ -60,6 +60,9 @@ def observe_case(label, sample, review):
     if matched_route is True:
         trace = (audit or {}).get("retrievalTrace", {})
         outcome["fallbackAttempted"] = trace.get("originalQueryFallbackAttempted")
+        if outcome["fallbackAttempted"] is True and reason == "vector_store_unavailable":
+            outcome.update(runStatus="fallback_failed", stage="fallback_failed")
+            return outcome
         if (
             outcome["fallbackAttempted"] is True
             and isinstance(audit.get("retrievedChunks"), list)
@@ -162,7 +165,7 @@ def score_run(seeds, report, reviews=None):
     runs = Counter(case["runStatus"] for case in cases)
     return {
         "totalCases": len(cases),
-        "runStatusCounts": {status: runs[status] for status in ("completed", "unavailable", "not_run")},
+        "runStatusCounts": {status: runs[status] for status in ("completed", "fallback_failed", "unavailable", "not_run")},
         "stageCounts": dict(sorted(stages.items())),
         "responseLatencyMs": {
             "samples": len(latency),
@@ -354,7 +357,9 @@ def compare_runs(seeds, baseline, variant, seed_hash):
         case_id = label["id"]
         baseline_inputs = initial_retrieval_inputs(baseline_samples.get(case_id, {}))
         variant_inputs = initial_retrieval_inputs(variant_samples.get(case_id, {}))
-        if before["runStatus"] != "completed" or after["runStatus"] != "completed":
+        if after["runStatus"] == "fallback_failed":
+            pair_status = "fallback_failed"
+        elif before["runStatus"] != "completed" or after["runStatus"] != "completed":
             pair_status = "case_unavailable"
         elif case_id not in baseline_verified or case_id not in variant_verified:
             pair_status = "settings_unverified"
@@ -369,7 +374,9 @@ def compare_runs(seeds, baseline, variant, seed_hash):
         baseline_attempted = fallback_activation(baseline_sample)
         variant_attempted = fallback_activation(variant_samples.get(case_id, {}))
         baseline_candidates = (baseline_sample.get("audit") or {}).get("retrievedChunks")
-        if pair_status != "paired" or baseline_attempted is not False or type(variant_attempted) is not bool:
+        if pair_status == "fallback_failed":
+            fallback_status = "fallback_failed"
+        elif pair_status != "paired" or baseline_attempted is not False or type(variant_attempted) is not bool:
             fallback_status = "unverified"
         elif not variant_attempted:
             fallback_status = "not_activated"

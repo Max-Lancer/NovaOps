@@ -43,7 +43,7 @@ public class RagPipeline {
       @Value("${app.agent.top-k:5}") int topK,
       @Value("${app.agent.min-score:0.55}") double minScore,
       @Value("${app.agent.retrieval-validation-min-score:0.5}") double relevanceThreshold,
-      @Value("${app.agent.original-query-fallback:true}") boolean originalQueryFallback) {
+      @Value("${app.agent.original-query-fallback:false}") boolean originalQueryFallback) {
     this.retrievalService = retrievalService;
     this.modelGateway = modelGateway;
     this.citationValidator = new CitationIntegrityValidator();

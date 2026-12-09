@@ -11,7 +11,7 @@ from score import compare_runs, score_run
 
 class RagEvaluationTest(unittest.TestCase):
     def setUp(self):
-        self.seeds = json.loads(run.SEEDS_PATH.read_text(encoding="utf-8"))
+        self.seeds = json.loads((run.SEEDS_PATH.parent / "smoke/seeds.json").read_text(encoding="utf-8"))
         self.document_id = self.seeds["source"]["documentId"]
         self.indexed_hash = self.seeds["source"]["sha256"]
         self.labels_by_question = {case["question"]: case for case in self.seeds["cases"]}
@@ -29,6 +29,20 @@ class RagEvaluationTest(unittest.TestCase):
             "selectedPointCount": len(self.index), "selectedChunkBindingSha256": run.chunk_binding_sha256(self.index),
         }
 
+    def test_smoke_source_matches_its_own_labels(self):
+        run.verify_labels(self.seeds["source"], self.seeds["cases"], run.SEEDS_PATH.parent / "smoke/source.md")
+
+    def test_second_retrieval_failure_excluded_from_quality(self):
+        baseline, variant, seed_hash = self.comparable_runs()
+        case = variant["cases"][0]
+        case["reply"]["meta"].update(validationStatus="SERVICE_UNAVAILABLE", validationReason="vector_store_unavailable")
+        summary = score_run(self.seeds, variant)
+        self.assertEqual({"completed": 7, "fallback_failed": 1, "unavailable": 2, "not_run": 0}, summary["runStatusCounts"])
+        self.assertEqual(0, summary["metrics"]["fallbackCandidateHitRate"]["denominator"])
+        compared = compare_runs(self.seeds, baseline, variant, seed_hash)
+        self.assertEqual(1, compared["fallbackPairStatusCounts"]["fallback_failed"])
+        self.assertEqual(0, compared["pairedLatencyDeltaMs"]["samples"])
+
     def test_trace_measurements_have_distinct_denominators(self):
         with patch.object(run, "open_request", side_effect=self.open_fixture):
             report = run.baseline("http://fixture.invalid", "fixture-token", self.seeds)
@@ -40,7 +54,7 @@ class RagEvaluationTest(unittest.TestCase):
         summary = score_run(
             self.seeds, report, {"R01": "correct", "R07": "incorrect", "R09": "correct", "R10": "incorrect"}
         )
-        self.assertEqual({"completed": 8, "unavailable": 2, "not_run": 0}, summary["runStatusCounts"])
+        self.assertEqual({"completed": 8, "fallback_failed": 0, "unavailable": 2, "not_run": 0}, summary["runStatusCounts"])
         metrics = summary["metrics"]
         self.assert_rate(metrics["routeAccuracy"], 10, 10)
         self.assert_rate(metrics["recallAnchorRate"], 6, 8)
@@ -71,7 +85,7 @@ class RagEvaluationTest(unittest.TestCase):
         self.assertEqual("unvalidated", report["ragSettingsVerification"]["status"])
         request.assert_not_called()
         summary = score_run(self.seeds, report)
-        self.assertEqual({"completed": 0, "unavailable": 0, "not_run": 10}, summary["runStatusCounts"])
+        self.assertEqual({"completed": 0, "fallback_failed": 0, "unavailable": 0, "not_run": 10}, summary["runStatusCounts"])
         self.assertIsNone(summary["metrics"]["recallAnchorRate"]["rate"])
 
     def test_changed_live_source_stops_before_sampling_questions(self):
