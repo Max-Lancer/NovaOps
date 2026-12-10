@@ -56,6 +56,7 @@ const stats = ref<AgentTaskStatsDto | null>(null)
 const viewingHistory = ref(false)
 
 let currentRun: TaskRun | undefined
+let ticketVersion = 0
 let historyRequest = 0
 let historyTimer: ReturnType<typeof setTimeout> | undefined
 const linkedTask = computed(() =>
@@ -230,19 +231,21 @@ const onConfirm = async (approved: boolean) => {
   if (!active.value || !confirmVisible.value || !pending || confirmSubmitting.value) return
   const id = taskId.value
   const sessionVersion = getAuthSessionVersion()
+  const version = ticketVersion
+  const isCurrent = () => version === ticketVersion && ownsSession(sessionVersion)
   confirmSubmitting.value = true
   try {
     await confirmTaskApi(id, pending.confirmationId, approved)
-    if (!ownsSession(sessionVersion)) return
+    if (!isCurrent()) return
     if (confirmInfo.value === pending) clearConfirmation()
     // 历史恢复场景没有活动 SSE 流：确认/拒绝后重拉详情刷新时间线
     if (viewingHistory.value && taskId.value === id) {
       await openHistory(id)
     }
   } catch (caught) {
-    if (ownsSession(sessionVersion)) message.error((caught as Error).message || '确认失败')
+    if (isCurrent()) message.error((caught as Error).message || '确认失败')
   } finally {
-    if (ownsSession(sessionVersion)) confirmSubmitting.value = false
+    if (isCurrent()) confirmSubmitting.value = false
   }
 }
 
@@ -340,7 +343,33 @@ const openHistory = async (id: string, refresh = false) => {
   }
 }
 
-watch(linkedTask, (id) => {
+let displayedTicket = diagnosisTicketId.value
+watch([diagnosisTicketId, linkedTask, () => route.path], ([ticket, id, path], previous) => {
+  if (path !== AGENT_CONSOLE) return
+  if (ticket !== displayedTicket) {
+    displayedTicket = ticket
+    ticketVersion++
+    historyRequest++
+    stopHistoryPolling()
+    currentRun?.controller.abort()
+    currentRun = undefined
+    running.value = false
+    confirmSubmitting.value = false
+    clearConfirmation()
+    viewingHistory.value = false
+    taskId.value = ''
+    goal.value = ''
+    result.value = ''
+    errorText.value = ''
+    planSteps.value = []
+    executed.value = []
+    planAt.value = undefined
+    resultAt.value = undefined
+    if (ticket && id && id === previous?.[1]) {
+      void rememberTask()
+      return
+    }
+  }
   if (!id || id === taskId.value) return
   if (running.value) {
     if (!currentRun?.id) return

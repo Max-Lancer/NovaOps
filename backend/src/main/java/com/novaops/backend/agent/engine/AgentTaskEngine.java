@@ -67,7 +67,6 @@ public class AgentTaskEngine {
     try {
       if (state.isDenialPending()) {
         // 用户拒绝写操作：补记 SKIPPED 并触发重规划，让模型基于"被拒绝"调整后续动作
-        // （必须先于"存在未落定确认"守卫：拒绝流程依赖保留的 pendingStep）
         PlannedStep denied = state.takeDeniedStep();
         if (denied == null) {
           return fail(state, listener, "拒绝状态异常：找不到被拒步骤");
@@ -131,7 +130,7 @@ public class AgentTaskEngine {
           continue;
         }
 
-        boolean confirmed = state.isConfirmed(step);
+        boolean confirmed = state.consumeApproval(step);
         ToolResult result = invoke(handle.get(), state.ctx(), step.args(), confirmed);
 
         if (descriptor.category() == AgentToolCategory.WRITE && !confirmed

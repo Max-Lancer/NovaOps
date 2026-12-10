@@ -245,6 +245,7 @@ create table biz_ticket (
   index idx_ticket_priority (priority),
   index idx_ticket_assignee (assignee_id),
   index idx_ticket_creator (creator_id),
+  index idx_ticket_due_date (due_date, id),
   index idx_ticket_done_at (done_at),
   constraint fk_ticket_assignee foreign key (assignee_id) references sys_user (id),
   constraint fk_ticket_claimant foreign key (claimant_id) references sys_user (id),

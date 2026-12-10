@@ -141,6 +141,7 @@ mysql -uroot -p novaops < backend/sql/refactor_rag_migration.sql
 mysql -uroot -p novaops < backend/sql/add_agent_chat_execution_audit.sql
 mysql -uroot -p novaops < backend/sql/migration_system_observe.sql
 mysql -uroot -p novaops < backend/sql/migration_agent_task_evidence.sql
+mysql -uroot -p novaops < backend/sql/migration_ticket_due_date.sql
 mysql -uroot -p novaops < backend/sql/migration_ticket_messages.sql
 mysql -uroot -p novaops < backend/sql/migration_ticket_message_read.sql
 ```
