@@ -28,6 +28,12 @@ import org.springframework.web.multipart.MultipartFile;
 public class KbController {
   private final KbDocumentService service; private final QdrantVectorGateway qdrant; public KbController(KbDocumentService service,QdrantVectorGateway qdrant){this.service=service;this.qdrant=qdrant;}
   @GetMapping("/health") @RequirePermission("kb:view") public ApiResponse<java.util.Map<String,Object>> health(){return ApiResponse.success(java.util.Map.of("qdrantAvailable",qdrant.healthy()));}
+  @GetMapping("/corpus-fingerprint")
+  @RequirePermission("kb:edit")
+  public ApiResponse<QdrantVectorGateway.CorpusFingerprint> corpusFingerprint(@RequestParam String documentId) {
+    return ApiResponse.success(qdrant.corpusFingerprint(documentId));
+  }
+
   @PostMapping public ApiResponse<KbDocumentRecord> upload(@RequestParam(required=false) String title,@RequestPart("file") MultipartFile file){return ApiResponse.success(service.upload(RequestContext.getRequired(),title,file),"文件已上传，正在解析");}
   @GetMapping public ApiResponse<PageResult<KbDocumentRecord>> list(@Valid KbDocumentQuery query){return ApiResponse.success(service.list(RequestContext.getRequired(),query));}
   @GetMapping("/{id}") public ApiResponse<KbDocumentRecord> detail(@PathVariable String id){return ApiResponse.success(service.detail(RequestContext.getRequired(),id));}

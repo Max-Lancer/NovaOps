@@ -16,7 +16,8 @@ public record WorkflowResult(
     ValidationStatus validationStatus,
     String validationReason,
     List<RetrievalChunk> retrievedChunks,
-    List<RetrievalChunk> validatedChunks) {
+    List<RetrievalChunk> validatedChunks,
+    RetrievalTrace retrievalTrace) {
   public WorkflowResult {
     routeReason = routeReason == null ? "" : routeReason;
     answer = answer == null ? "" : answer;
@@ -39,6 +40,9 @@ public record WorkflowResult(
       ValidationStatus validationStatus,
       String validationReason) {
     this(route, routeReason, answer, citations, evidence, retrievalExecuted, retrievedCount, validatedCount,
-        validationStatus, validationReason, List.of(), List.of());
+        validationStatus, validationReason, List.of(), List.of(), null);
   }
+
+  public record RetrievalTrace(
+      String initialQuery, String effectiveQuery, boolean originalQueryFallbackAttempted, int effectiveTopK) {}
 }
