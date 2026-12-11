@@ -22,6 +22,10 @@ public class RagEvidenceSelector {
     this.relevanceThreshold = Math.max(0, Math.min(1, relevanceThreshold));
   }
 
+  double relevanceThreshold() {
+    return relevanceThreshold;
+  }
+
   public List<RetrievalChunk> select(String query, List<RetrievalChunk> retrieved) {
     List<ChunkRelevance> decisions = modelGateway.validateRetrieval(query, retrieved);
     Map<String, ChunkRelevance> allowedDecisions = new HashMap<>();

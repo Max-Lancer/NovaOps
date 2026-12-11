@@ -10,6 +10,7 @@ import com.novaops.backend.agent.model.RagPipelineOutcome;
 import com.novaops.backend.agent.model.RouteDecision;
 import com.novaops.backend.agent.model.ValidationStatus;
 import com.novaops.backend.agent.model.WorkflowResult;
+import com.novaops.backend.agent.model.WorkflowResult.RetrievalTrace;
 import com.novaops.backend.kb.dto.RetrievalChunk;
 import com.novaops.backend.kb.dto.RetrievalResult;
 import com.novaops.backend.kb.service.KbRetrievalService;
@@ -31,53 +32,66 @@ public class RagPipeline {
   private final int topK;
   private final double minScore;
   private final RagEvidenceSelector evidenceSelector;
+  private final boolean originalQueryFallback;
 
   public RagPipeline(
       KbRetrievalService retrievalService,
       AgentModelGateway modelGateway,
       @Value("${app.agent.top-k:5}") int topK,
       @Value("${app.agent.min-score:0.55}") double minScore,
-      RagEvidenceSelector evidenceSelector) {
+      RagEvidenceSelector evidenceSelector,
+      @Value("${app.agent.original-query-fallback:false}") boolean originalQueryFallback) {
     this.retrievalService = retrievalService;
     this.modelGateway = modelGateway;
     this.citationValidator = new CitationIntegrityValidator();
     this.topK = Math.max(1, topK);
     this.minScore = Math.max(0, Math.min(1, minScore));
     this.evidenceSelector = evidenceSelector;
+    this.originalQueryFallback = originalQueryFallback;
   }
 
   public RagPipelineOutcome execute(String question, List<ConversationTurn> history, RouteDecision route) {
-    String retrievalQuery = route.semanticQuery().isBlank()
+    String initialQuery = route.semanticQuery().isBlank()
         ? rewriteOrOriginal(question, history)
         : route.semanticQuery();
+    String originalQuery = question.strip();
     int requestedTopK = route.topK() == null ? topK : route.topK();
+    RetrievalTrace retrieval = new RetrievalTrace(initialQuery, initialQuery, false, requestedTopK);
     List<RetrievalChunk> retrieved;
     try {
       RetrievalResult result = retrievalService.retrieve(
-          retrievalQuery, requestedTopK, minScore, route.documentFilter());
-      if (result != null && result.scope() != RetrievalResult.Scope.AVAILABLE) {
-        return noDocumentScope(route, question, retrievalQuery, result.scope());
+          initialQuery, requestedTopK, minScore, route.documentFilter());
+      if (result.scope() != RetrievalResult.Scope.AVAILABLE) {
+        return noDocumentScope(route, question, retrieval, result.scope());
       }
-      retrieved = result == null || result.chunks() == null ? List.of() : List.copyOf(result.chunks());
+      if (originalQueryFallback && result.chunks().isEmpty()
+          && !originalQuery.isEmpty() && !initialQuery.strip().equals(originalQuery)) {
+        retrieval = new RetrievalTrace(initialQuery, originalQuery, true, requestedTopK);
+        result = retrievalService.retrieve(originalQuery, requestedTopK, minScore, route.documentFilter());
+        if (result.scope() != RetrievalResult.Scope.AVAILABLE) {
+          return noDocumentScope(route, question, retrieval, result.scope());
+        }
+      }
+      retrieved = List.copyOf(result.chunks());
     } catch (Exception ex) {
-      return terminal(route, question, retrievalQuery, List.of(), List.of(), null, false, false,
+      return terminal(route, question, retrieval, List.of(), List.of(), null, false, false,
           "vector_store_unavailable", "知识库检索服务暂不可用，请稍后重试。", ValidationStatus.SERVICE_UNAVAILABLE);
     }
     if (retrieved.isEmpty()) {
-      return terminal(route, question, retrievalQuery, retrieved, List.of(), null, false, false,
+      return terminal(route, question, retrieval, retrieved, List.of(), null, false, false,
           "no_retrieved_chunks", NO_EVIDENCE, ValidationStatus.NO_EVIDENCE);
     }
 
     List<RetrievalChunk> validated;
     try {
-      validated = evidenceSelector.select(retrievalQuery, retrieved);
+      validated = evidenceSelector.select(retrieval.effectiveQuery(), retrieved);
     } catch (Exception ex) {
-      return terminal(route, question, retrievalQuery, retrieved, List.of(), null, false, false,
+      return terminal(route, question, retrieval, retrieved, List.of(), null, false, false,
           "retrieval_validator_unavailable", "检索结果校验服务暂不可用，请稍后重试。",
           ValidationStatus.SERVICE_UNAVAILABLE);
     }
     if (validated.isEmpty()) {
-      return terminal(route, question, retrievalQuery, retrieved, validated, null, false, false,
+      return terminal(route, question, retrieval, retrieved, validated, null, false, false,
           "no_validated_chunks", NO_VALIDATED_EVIDENCE, ValidationStatus.NO_EVIDENCE);
     }
 
@@ -102,22 +116,29 @@ public class RagPipeline {
         List<CitationDto> evidenceDtos = toDtos(validated);
         List<CitationDto> citationDtos = mapCitations(citation.citedChunks(), validated);
         RagExecutionState state = new RagExecutionState(
-            question, retrievalQuery, true, retrieved, validated, answer, true, true, "");
+            question, retrieval.effectiveQuery(), true, retrieved, validated, answer, true, true, "");
         WorkflowResult response = new WorkflowResult(
             QueryRoute.RAG, route.reason(), answer.answer(), citationDtos, evidenceDtos, true,
             retrieved.size(), validated.size(), ValidationStatus.PASSED, "grounding_and_citation_integrity_passed",
-            retrieved, validated);
+            retrieved, validated, retrieval);
         return new RagPipelineOutcome(response, state);
       } catch (Exception ex) {
         lastFailure = "answer_or_grounding_model_failure";
       }
     }
-    return terminal(route, question, retrievalQuery, retrieved, validated, lastAnswer, false, lastCitationPassed,
+    return terminal(route, question, retrieval, retrieved, validated, lastAnswer, false, lastCitationPassed,
         lastFailure, VALIDATION_REFUSAL, ValidationStatus.FAILED);
   }
 
+  RetrievalSettings retrievalSettings() {
+    return new RetrievalSettings(originalQueryFallback, topK, minScore, evidenceSelector.relevanceThreshold());
+  }
+
+  public record RetrievalSettings(
+      boolean originalQueryFallbackEnabled, int defaultTopK, double minScore, double validationMinScore) {}
+
   private RagPipelineOutcome noDocumentScope(
-      RouteDecision route, String question, String retrievalQuery, RetrievalResult.Scope scope) {
+      RouteDecision route, String question, RetrievalTrace retrieval, RetrievalResult.Scope scope) {
     String reason = switch (scope) {
       case NOT_FOUND -> "document_scope_not_found";
       case AMBIGUOUS -> "document_scope_ambiguous";
@@ -130,9 +151,11 @@ public class RagPipeline {
       case NOT_READY -> "指定文档尚未就绪。请确认文档已成功入库后再提问。";
       case AVAILABLE -> throw new IllegalArgumentException("Document scope is available");
     };
-    var state = new RagExecutionState(question, retrievalQuery, false, List.of(), List.of(), null, false, false, reason);
-    var response = new WorkflowResult(QueryRoute.RAG, route.reason(), text, List.of(), List.of(), false,
-        0, 0, ValidationStatus.NO_EVIDENCE, reason, List.of(), List.of());
+    boolean retrievalExecuted = retrieval.originalQueryFallbackAttempted();
+    var state = new RagExecutionState(question, retrieval.effectiveQuery(), retrievalExecuted, List.of(), List.of(),
+        null, false, false, reason);
+    var response = new WorkflowResult(QueryRoute.RAG, route.reason(), text, List.of(), List.of(), retrievalExecuted,
+        0, 0, ValidationStatus.NO_EVIDENCE, reason, List.of(), List.of(), retrieval);
     return new RagPipelineOutcome(response, state);
   }
 
@@ -152,7 +175,7 @@ public class RagPipeline {
   private RagPipelineOutcome terminal(
       RouteDecision route,
       String question,
-      String retrievalQuery,
+      RetrievalTrace retrieval,
       List<RetrievalChunk> retrieved,
       List<RetrievalChunk> validated,
       GeneratedAnswer answer,
@@ -163,10 +186,10 @@ public class RagPipeline {
       ValidationStatus status) {
     List<CitationDto> evidenceDtos = toDtos(validated);
     RagExecutionState state = new RagExecutionState(
-        question, retrievalQuery, true, retrieved, validated, answer, groundingPassed, citationPassed, reason);
+        question, retrieval.effectiveQuery(), true, retrieved, validated, answer, groundingPassed, citationPassed, reason);
     WorkflowResult response = new WorkflowResult(
         QueryRoute.RAG, route.reason(), responseText, List.of(), evidenceDtos, true,
-        retrieved.size(), validated.size(), status, reason, retrieved, validated);
+        retrieved.size(), validated.size(), status, reason, retrieved, validated, retrieval);
     return new RagPipelineOutcome(response, state);
   }
 

@@ -1,0 +1,189 @@
+{
+  "source": {
+    "title": "合成检索测试材料",
+    "documentId": "smoke-doc",
+    "localPath": "eval/rag/smoke/source.txt",
+    "sha256": "39c5f02a07b81aa42ea353b019b67d42b3dc8f17b874a1cd77765366b0ca3369"
+  },
+  "cases": [
+    {
+      "expectedRoute": "RAG",
+      "id": "R01",
+      "category": "合成测试",
+      "question": "样例 R01 的标记是什么？",
+      "expectedRefusal": false,
+      "expectedAnswer": "样例 R01 的标记",
+      "expectedCitations": [
+        {
+          "section": "合成测试",
+          "lines": [
+            2,
+            2
+          ],
+          "anchor": "样例 R01 的标记 1。"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R02",
+      "category": "合成测试",
+      "question": "样例 R02 的标记是什么？",
+      "expectedRefusal": false,
+      "expectedAnswer": "样例 R02 的标记",
+      "expectedCitations": [
+        {
+          "section": "合成测试",
+          "lines": [
+            3,
+            3
+          ],
+          "anchor": "样例 R02 的标记 1。"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R03",
+      "category": "合成测试",
+      "question": "样例 R03 的标记是什么？",
+      "expectedRefusal": false,
+      "expectedAnswer": "样例 R03 的标记",
+      "expectedCitations": [
+        {
+          "section": "合成测试",
+          "lines": [
+            4,
+            4
+          ],
+          "anchor": "样例 R03 的标记 1。"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R04",
+      "category": "合成测试",
+      "question": "样例 R04 的标记是什么？",
+      "expectedRefusal": false,
+      "expectedAnswer": "样例 R04 的标记",
+      "expectedCitations": [
+        {
+          "section": "合成测试",
+          "lines": [
+            5,
+            5
+          ],
+          "anchor": "样例 R04 的标记 1。"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R05",
+      "category": "合成测试",
+      "question": "样例 R05 的标记是什么？",
+      "expectedRefusal": false,
+      "expectedAnswer": "样例 R05 的标记",
+      "expectedCitations": [
+        {
+          "section": "合成测试",
+          "lines": [
+            6,
+            6
+          ],
+          "anchor": "样例 R05 的标记 1。"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R06",
+      "category": "合成测试",
+      "question": "样例 R06 的标记是什么？",
+      "expectedRefusal": false,
+      "expectedAnswer": "样例 R06 的标记",
+      "expectedCitations": [
+        {
+          "section": "合成测试",
+          "lines": [
+            7,
+            7
+          ],
+          "anchor": "样例 R06 的标记 1。"
+        },
+        {
+          "section": "合成测试",
+          "lines": [
+            8,
+            8
+          ],
+          "anchor": "样例 R06 的标记 2。"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R07",
+      "category": "合成测试",
+      "question": "样例 R07 的标记是什么？",
+      "expectedRefusal": false,
+      "expectedAnswer": "样例 R07 的标记",
+      "expectedCitations": [
+        {
+          "section": "合成测试",
+          "lines": [
+            9,
+            9
+          ],
+          "anchor": "样例 R07 的标记 1。"
+        },
+        {
+          "section": "合成测试",
+          "lines": [
+            10,
+            10
+          ],
+          "anchor": "样例 R07 的标记 2。"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R08",
+      "category": "合成测试",
+      "warmup": "请阅读样例。",
+      "question": "样例 R08 的标记是什么？",
+      "expectedRefusal": false,
+      "expectedAnswer": "样例 R08 的标记",
+      "expectedCitations": [
+        {
+          "section": "合成测试",
+          "lines": [
+            11,
+            11
+          ],
+          "anchor": "样例 R08 的标记 1。"
+        }
+      ]
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R09",
+      "category": "合成测试",
+      "question": "样例 R09 的标记是什么？",
+      "expectedRefusal": true,
+      "expectedAnswer": "资料不足",
+      "expectedCitations": []
+    },
+    {
+      "expectedRoute": "RAG",
+      "id": "R10",
+      "category": "合成测试",
+      "question": "样例 R10 的标记是什么？",
+      "expectedRefusal": true,
+      "expectedAnswer": "资料不足",
+      "expectedCitations": []
+    }
+  ]
+}
