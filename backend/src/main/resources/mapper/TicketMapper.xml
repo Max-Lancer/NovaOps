@@ -73,6 +73,13 @@
     limit 1
   </select>
 
+  <select id="lockTicket" resultType="com.novaops.backend.ops.ticket.model.TicketRecord">
+    select id, creator_id, assignee_id, claimant_id, status
+    from biz_ticket
+    where id = #{ticketId}
+    for update
+  </select>
+
   <sql id="claimQueueFilter">
     where t.status = 'pending'
        or (t.status = 'claiming' and t.claimant_id = #{userId})
@@ -184,6 +191,15 @@
     where id = #{ticket.id}
       and status = #{expectedStatus}
   </update>
+
+  <insert id="markMessageHandoff">
+    insert into biz_ticket_message_read (ticket_id, user_id, last_read_id, handoff_pending)
+    values (#{ticketId}, #{assigneeId},
+      (select coalesce(max(id), 0) from biz_ticket_message where ticket_id = #{ticketId}), true)
+    on duplicate key update
+      last_read_id = (select coalesce(max(id), 0) from biz_ticket_message where ticket_id = #{ticketId}),
+      handoff_pending = true
+  </insert>
 
   <update id="touchUpdatedAt">
     update biz_ticket

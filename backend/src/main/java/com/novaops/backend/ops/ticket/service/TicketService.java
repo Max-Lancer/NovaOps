@@ -33,6 +33,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,11 +47,14 @@ public class TicketService {
   private final TicketMapper ticketMapper;
   private final AuthService authService;
   private final TicketAttachmentStorage attachmentStorage;
+  private final ApplicationEventPublisher events;
 
-  public TicketService(TicketMapper ticketMapper, AuthService authService, TicketAttachmentStorage attachmentStorage) {
+  public TicketService(TicketMapper ticketMapper, AuthService authService, TicketAttachmentStorage attachmentStorage,
+      ApplicationEventPublisher events) {
     this.ticketMapper = ticketMapper;
     this.authService = authService;
     this.attachmentStorage = attachmentStorage;
+    this.events = events;
   }
 
   public PageResult<TicketListItemResponse> list(CurrentSession session, TicketListQuery query) {
@@ -221,13 +226,17 @@ public class TicketService {
       case "reject_claim" -> "ticket:claim:approve";
       default -> throw new BusinessException(400, "不支持的工单动作");
     };
-    TicketRecord record = requireTicket(ticketId);
+    TicketRecord record = ticketMapper.lockTicket(ticketId);
+    if (record == null) {
+      throw new BusinessException(404, "工单不存在");
+    }
     // 审批通过后负责人往往只有 ticket:claim，允许其提交自己名下工单的复核
     boolean assigneeMayAdvance = "advance".equals(action) && isAssignee(session, record);
     if (!assigneeMayAdvance) {
       authService.requirePermission(session, requiredPermission);
     }
     String previousStatus = record.getStatus();
+    String previousAssigneeId = record.getAssigneeId();
 
     // 状态机前置校验：非法转移直接拒绝（409），防止跨状态倒退/重复关单/越权流转
     validateTransition(action, previousStatus);
@@ -283,6 +292,10 @@ public class TicketService {
     if (ticketMapper.transitionTicket(record, previousStatus) == 0) {
       throw new BusinessException(409, "工单状态已变化，请刷新后重试");
     }
+    if ("transfer".equals(action) && !Objects.equals(previousAssigneeId, record.getAssigneeId())
+        && !Objects.equals(record.getCreatorId(), record.getAssigneeId())) {
+      ticketMapper.markMessageHandoff(ticketId, record.getAssigneeId());
+    }
     ticketMapper.insertTimeline(buildTimeline(
         record.getId(),
         action,
@@ -292,6 +305,10 @@ public class TicketService {
         record.getStatus(),
         record.getUpdatedAt()
     ));
+    if (!Objects.equals(previousAssigneeId, record.getAssigneeId()) || !previousStatus.equals(record.getStatus())) {
+      events.publishEvent(TicketConversationChanged.forUsers(
+          record.getCreatorId(), previousAssigneeId, record.getAssigneeId()));
+    }
 
     return buildDetail(ticketMapper.findTicket(record.getId()));
   }

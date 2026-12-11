@@ -1,6 +1,17 @@
 import { delay, http, HttpResponse, passthrough } from 'msw'
+import type { CreateInspection, SubmitInspection } from '@/api/assetInspection'
+import {
+  InspectionError, mockCompleteInspection, mockCreateInspection, mockInspectionDetail,
+  mockInspectionList, mockRaiseInspectionTicket,
+} from './assetInspectionMock'
 import type { AuthTokenDto, LoginRequestDto, LoginResponseDto, UserProfile } from '@/types/auth'
 import type { MenuDataDto } from '@/types/menu'
+import type { TicketMessageDraft } from '@/api/ticketMessages'
+import {
+  listMockTicketMessages, listMockTicketMessageSummaries, markMockTicketHandoff,
+  markMockTicketMessagesRead, notifyMockTicketMessageChange, openMockTicketMessageEvents,
+  sendMockTicketMessage, TicketMessageError,
+} from './ticketMessagesMock'
 import { getMockConversation, listMockConversations, openMockChat } from './agentChatMock'
 import { cancelMockTask, confirmMockTask, createMockTask, getMockTask, getMockTaskStats, listMockTasks, openMockTaskStream } from './agentTaskMock'
 import type {
@@ -82,6 +93,35 @@ const fail = (code: number, message: string) => {
   })
 }
 
+const useTicketMessages = async (request: Request, resolve: (username: string) => unknown) => {
+  if (shouldPassthroughTicketBackend) return passthrough()
+  const session = getSession(request)
+  if (!session) return fail(401, 'token 无效')
+  try {
+    return ok(await resolve(session.username))
+  } catch (reason) {
+    if (reason instanceof TicketMessageError) return fail(reason.code, reason.message)
+    throw reason
+  }
+}
+
+const useAssetInspection = async (
+  request: Request, run: (actor: Parameters<typeof mockInspectionList>[0]) => unknown,
+) => {
+  if (shouldPassthroughTicketBackend) return passthrough()
+  const session = getSession(request)
+  if (!session) return fail(401, 'token 无效')
+  const user = getUser(session.username)
+  try {
+    return ok(await run({
+      ...ticketActor(session.username), username: session.username, displayName: user?.displayName || session.username,
+    }))
+  } catch (error) {
+    if (error instanceof InspectionError) return fail(error.code, error.message)
+    throw error
+  }
+}
+
 const mockSystemHealth = (fresh = false) => {
   const checkedAt = new Date().toISOString()
   const previousAt = new Date(Date.now() - 60 * 60 * 1000).toISOString()
@@ -108,6 +148,11 @@ const ticketActor = (username: string) => {
     permissions: buildUserProfile(username).permissions,
     userId: user?.id || username,
   }
+}
+
+const relatedTicketsForActor = (assetId: string, username: string) => {
+  const actor = ticketActor(username)
+  return listRelatedTicketsByAsset(assetId, actor.permissions.includes('ticket:view') ? undefined : actor.userId)
 }
 
 const ACTION_PERMISSION: Record<string, string> = {
@@ -474,6 +519,36 @@ export const handlers = [
     return ticket ? ok(ticket) : fail(404, '工单不存在')
   }),
 
+  http.post('/api/tickets/message-events', ({ request }) => {
+    if (shouldPassthroughTicketBackend) return passthrough()
+    const session = getSession(request)
+    return session ? openMockTicketMessageEvents(ticketActor(session.username).userId) : fail(401, 'token 无效')
+  }),
+
+  http.get('/api/tickets/message-summaries', ({ request }) => useTicketMessages(request, (username) => {
+    const ids = new URL(request.url).searchParams.get('ticketIds')?.split(',').filter(Boolean) ?? []
+    return listMockTicketMessageSummaries(ids, ticketActor(username).userId)
+  })),
+
+  http.get('/api/tickets/:id/messages', ({ request, params }) => useTicketMessages(request, (username) => {
+    const query = new URL(request.url).searchParams
+    const number = (key: string) => query.has(key) ? Number(query.get(key)) : undefined
+    return listMockTicketMessages(String(params.id), ticketActor(username).userId,
+      number('beforeId'), number('afterId'), number('limit') ?? 30)
+  })),
+
+  http.post('/api/tickets/:id/messages', ({ request, params }) => useTicketMessages(request, async (username) => {
+    const draft = await request.json() as TicketMessageDraft
+    const user = getUser(username)
+    return sendMockTicketMessage(String(params.id), ticketActor(username).userId, user?.displayName ?? username, draft)
+  })),
+
+  http.put('/api/tickets/:id/messages/read', ({ request, params }) => useTicketMessages(request, async (username) => {
+    const body = await request.json() as { lastReadId: number }
+    markMockTicketMessagesRead(String(params.id), ticketActor(username).userId, body?.lastReadId)
+    return null
+  })),
+
   http.get('/api/tickets/:id', async ({ request, params }) => {
     if (shouldPassthroughTicketBackend) {
       return passthrough()
@@ -552,6 +627,13 @@ export const handlers = [
       const updated = actionTicket(String(params.id), session.username, payload)
       if (!updated) {
         return fail(404, '工单不存在')
+      }
+      if (payload.action === 'transfer' && updated.assigneeId && updated.assigneeId !== ticket.assigneeId &&
+        updated.assigneeId !== ticket.creatorId) {
+        markMockTicketHandoff(updated.id, updated.assigneeId)
+      }
+      if (updated.status !== ticket.status || updated.assigneeId !== ticket.assigneeId) {
+        notifyMockTicketMessageChange(ticket.creatorId, ticket.assigneeId, updated.assigneeId)
       }
       return ok(updated, '工单流转成功')
     } catch (error) {
@@ -665,6 +747,17 @@ export const handlers = [
     })
   }),
 
+  http.get('/api/assets/:assetId/inspections', ({ request, params }) => useAssetInspection(request, (actor) =>
+    mockInspectionList(actor, String(params.assetId), Number(new URL(request.url).searchParams.get('page') ?? 1)))),
+  http.get('/api/assets/:assetId/inspections/:id', ({ request, params }) => useAssetInspection(request, (actor) =>
+    mockInspectionDetail(actor, String(params.assetId), String(params.id)))),
+  http.post('/api/assets/:assetId/inspections', ({ request, params }) => useAssetInspection(request, async (actor) =>
+    mockCreateInspection(actor, String(params.assetId), await request.json() as CreateInspection))),
+  http.post('/api/assets/:assetId/inspections/:id/complete', ({ request, params }) => useAssetInspection(request, async (actor) =>
+    mockCompleteInspection(actor, String(params.assetId), String(params.id), await request.json() as SubmitInspection))),
+  http.post('/api/assets/:assetId/inspections/:id/ticket', ({ request, params }) => useAssetInspection(request, (actor) =>
+    mockRaiseInspectionTicket(actor, String(params.assetId), String(params.id)))),
+
   http.get('/api/assets', async ({ request }) => {
     if (shouldPassthroughTicketBackend) return passthrough()
     await delay(220)
@@ -705,13 +798,14 @@ export const handlers = [
     if (!session) {
       return fail(401, 'token 无效')
     }
+    if (!ticketActor(session.username).permissions.includes('asset:view')) return fail(403, '无权限执行该操作')
     const asset = getAssetDetail(String(params.id))
     if (!asset) {
       return fail(404, '资产不存在')
     }
     const detail: AssetDetailDto = {
       ...asset,
-      relatedTickets: listRelatedTicketsByAsset(asset.id),
+      relatedTickets: relatedTicketsForActor(asset.id, session.username),
     }
     return ok(detail)
   }),
@@ -749,7 +843,7 @@ export const handlers = [
     }
     const detail: AssetDetailDto = {
       ...updated,
-      relatedTickets: listRelatedTicketsByAsset(updated.id),
+      relatedTickets: relatedTicketsForActor(updated.id, session.username),
     }
     return ok(detail, '资产更新成功')
   }),
@@ -769,7 +863,7 @@ export const handlers = [
       }
       const detail: AssetDetailDto = {
         ...updated,
-        relatedTickets: listRelatedTicketsByAsset(updated.id),
+        relatedTickets: relatedTicketsForActor(updated.id, session.username),
       }
       return ok(detail, '资产状态更新成功')
     } catch (error) {

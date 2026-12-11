@@ -11,8 +11,12 @@ drop table if exists agent_task_step;
 drop table if exists agent_task;
 drop table if exists agent_message;
 drop table if exists agent_conversation;
+drop table if exists biz_ticket_message_read;
+drop table if exists biz_ticket_message;
 drop table if exists biz_ticket_comment;
 drop table if exists biz_ticket_asset_rel;
+drop table if exists biz_asset_inspection_item;
+drop table if exists biz_asset_inspection;
 drop table if exists biz_asset_log;
 drop table if exists biz_asset;
 drop table if exists biz_ticket_timeline;
@@ -279,6 +283,29 @@ create table biz_ticket_comment (
   constraint fk_ticket_comment_author foreign key (author_id) references sys_user (id)
 );
 
+create table biz_ticket_message (
+  id bigint not null auto_increment primary key,
+  ticket_id varchar(64) not null,
+  author_id varchar(64) not null,
+  client_message_id char(36) not null,
+  content varchar(2000) not null,
+  created_at datetime(3) not null,
+  index idx_ticket_message_history (ticket_id, id),
+  unique key uq_ticket_message_client (ticket_id, author_id, client_message_id),
+  constraint fk_ticket_message_ticket foreign key (ticket_id) references biz_ticket (id),
+  constraint fk_ticket_message_author foreign key (author_id) references sys_user (id)
+);
+
+create table biz_ticket_message_read (
+  ticket_id varchar(64) not null,
+  user_id varchar(64) not null,
+  last_read_id bigint not null default 0,
+  handoff_pending boolean not null default false,
+  primary key (ticket_id, user_id),
+  constraint fk_ticket_message_read_ticket foreign key (ticket_id) references biz_ticket (id),
+  constraint fk_ticket_message_read_user foreign key (user_id) references sys_user (id)
+);
+
 create table biz_ticket_attachment (
   id varchar(64) primary key,
   ticket_id varchar(64) not null,
@@ -339,6 +366,34 @@ create table sys_access_log (
   index idx_access_log_path (path)
 );
 
+create table biz_asset_inspection (
+  id varchar(64) primary key,
+  asset_id varchar(64) not null,
+  title varchar(100) not null,
+  status varchar(16) not null,
+  created_by varchar(64) not null,
+  created_at datetime(3) not null,
+  completed_by varchar(64) null,
+  completed_at datetime(3) null,
+  ticket_id varchar(64) null,
+  unique key uq_inspection_ticket (ticket_id),
+  index idx_asset_inspection_history (asset_id, created_at desc, id desc),
+  constraint fk_inspection_asset foreign key (asset_id) references biz_asset (id),
+  constraint fk_inspection_creator foreign key (created_by) references sys_user (id),
+  constraint fk_inspection_operator foreign key (completed_by) references sys_user (id),
+  constraint fk_inspection_ticket foreign key (ticket_id) references biz_ticket (id)
+);
+
+create table biz_asset_inspection_item (
+  inspection_id varchar(64) not null,
+  item_no int not null,
+  name varchar(100) not null,
+  result varchar(16) null,
+  note varchar(500) null,
+  primary key (inspection_id, item_no),
+  constraint fk_inspection_item foreign key (inspection_id) references biz_asset_inspection (id)
+);
+
 create table biz_asset_log (
   id varchar(64) primary key,
   asset_id varchar(64) not null,
@@ -379,6 +434,7 @@ insert into sys_permission (id, code, name) values
   ('perm-asset-view', 'asset:view', '查看资产'),
   ('perm-asset-create', 'asset:create', '新增资产'),
   ('perm-asset-edit', 'asset:edit', '编辑资产'),
+  ('perm-asset-inspect', 'asset:inspect', '执行资产巡检'),
   ('perm-asset-claim', 'asset:claim', '领用资产'),
   ('perm-asset-scrap', 'asset:scrap', '报废资产'),
   ('perm-kb-view', 'kb:view', '查看知识库'),
@@ -409,6 +465,7 @@ insert into sys_role_permission (role_id, permission_id) values
   ('role-admin', 'perm-asset-view'),
   ('role-admin', 'perm-asset-create'),
   ('role-admin', 'perm-asset-edit'),
+  ('role-admin', 'perm-asset-inspect'),
   ('role-admin', 'perm-asset-claim'),
   ('role-admin', 'perm-asset-scrap'),
   ('role-admin', 'perm-kb-view'),
@@ -427,6 +484,7 @@ insert into sys_role_permission (role_id, permission_id) values
   ('role-staff', 'perm-ticket-advance'),
   ('role-staff', 'perm-ticket-comment'),
   ('role-staff', 'perm-asset-view'),
+  ('role-staff', 'perm-asset-inspect'),
   ('role-staff', 'perm-asset-claim'),
   ('role-staff', 'perm-ticket-claim-approve'),
   -- guest：访客

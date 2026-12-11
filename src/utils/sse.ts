@@ -29,12 +29,20 @@ const parseFrame = (frame: string) => {
   return { event, data: dataLines.join('\n') }
 }
 
-export const streamSse = async <E extends AgentSseEvent = AgentSseEvent>(
+interface SseOptions {
+  events: readonly string[]
+  serviceName: string
+}
+
+const DEFAULT_OPTIONS: SseOptions = { events: KNOWN_EVENTS, serviceName: '问答服务' }
+
+export const streamSse = async <E extends string = AgentSseEvent>(
   path: string,
   body: unknown,
   onEvent: (event: E, data: Record<string, unknown>) => void,
   signal: AbortSignal,
   retry = true,
+  options: SseOptions = DEFAULT_OPTIONS,
 ): Promise<void> => {
   signal.throwIfAborted()
   const sessionVersion = getAuthSessionVersion()
@@ -49,29 +57,42 @@ export const streamSse = async <E extends AgentSseEvent = AgentSseEvent>(
     signal,
   })
 
-  //SSE 不走 axios 拦截器，401 时自己刷新一次 token 再重试
-  if (response.status === 401 && retry) {
+  // SSE 既可能收到 HTTP 401，也可能收到状态 200 的统一业务错误响应。
+  const refreshAndRetry = async () => {
     ensureCurrentSession()
     const { useAuthStore } = await import('@/store/auth')
     const { pinia } = await import('@/store')
     ensureCurrentSession()
     await useAuthStore(pinia).refresh()
     ensureCurrentSession()
-    return streamSse(path, body, onEvent, signal, false)
+    return streamSse(path, body, onEvent, signal, false, options)
+  }
+  try {
+    ensureCurrentSession()
+  } catch (error) {
+    await response.body?.cancel().catch(() => {})
+    throw error
+  }
+  if (response.status === 401 && retry) {
+    await response.body?.cancel().catch(() => {})
+    return refreshAndRetry()
   }
   if (!response.ok || !response.body) {
-    throw new Error(response.status === 401 ? '登录状态已失效' : '问答服务连接失败')
+    throw new Error(response.status === 401 ? '登录状态已失效' : options.serviceName + '连接失败')
   }
   const contentType = response.headers.get('Content-Type')?.toLowerCase() || ''
   if (!contentType.includes('text/event-stream')) {
     const raw = await response.text()
-    let message = '问答服务返回了无法识别的响应'
+    ensureCurrentSession()
+    let message = options.serviceName + '返回了无法识别的响应'
+    let payload: { code?: unknown; message?: unknown } | undefined
     try {
-      const payload = JSON.parse(raw) as { message?: unknown }
-      if (typeof payload.message === 'string' && payload.message.trim()) message = payload.message
+      payload = JSON.parse(raw)
     } catch {
       // 非 JSON 响应使用统一提示，避免把网关 HTML 直接展示给用户
     }
+    if (payload?.code === 401 && retry) return refreshAndRetry()
+    if (typeof payload?.message === 'string' && payload.message.trim()) message = payload.message
     throw new Error(message)
   }
 
@@ -84,7 +105,8 @@ export const streamSse = async <E extends AgentSseEvent = AgentSseEvent>(
   try {
     while (true) {
       const { done, value } = await reader.read()
-      buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n')
+      ensureCurrentSession()
+      buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, '\n')
       let boundary = buffer.indexOf('\n\n')
       while (boundary >= 0) {
         const frame = buffer.slice(0, boundary)
@@ -100,10 +122,11 @@ export const streamSse = async <E extends AgentSseEvent = AgentSseEvent>(
           }
           if (payload) {
             //未知事件不再静默丢弃：告警后仍投递给调用方，避免引擎新增事件类型时被吞掉
-            if (!KNOWN_EVENTS.includes(event)) {
+            if (!options.events.includes(event)) {
               console.warn('[sse] unknown event:', event)
             }
             //onEvent 抛出的业务错误（如 error 事件）要向上传播给调用方处理
+            ensureCurrentSession()
             onEvent(event as E, payload)
           }
         }
