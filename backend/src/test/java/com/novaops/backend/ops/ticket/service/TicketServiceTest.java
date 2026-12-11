@@ -24,6 +24,7 @@ import com.novaops.backend.ops.ticket.model.TicketRecord;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 
 class TicketServiceTest {
 
@@ -38,7 +39,7 @@ class TicketServiceTest {
   void setUp() {
     ticketMapper = mock(TicketMapper.class);
     authService = mock(AuthService.class);
-    ticketService = new TicketService(ticketMapper, authService, mock(TicketAttachmentStorage.class));
+    ticketService = new TicketService(ticketMapper, authService, mock(TicketAttachmentStorage.class), mock(ApplicationEventPublisher.class));
   }
 
   private TicketRecord recordOf(String status) {
@@ -60,6 +61,7 @@ class TicketServiceTest {
 
   private void stubCommon(TicketRecord record, String assigneeId) {
     when(ticketMapper.findTicket(TICKET_ID)).thenReturn(record);
+    when(ticketMapper.lockTicket(TICKET_ID)).thenReturn(record);
     when(ticketMapper.listAssetIds(TICKET_ID)).thenReturn(List.of());
     when(ticketMapper.listTimeline(TICKET_ID)).thenReturn(List.of());
     when(ticketMapper.listComments(TICKET_ID)).thenReturn(List.of());

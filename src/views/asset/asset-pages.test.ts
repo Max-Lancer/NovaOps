@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { setupAntd } from '@/plugins/antd'
@@ -60,7 +61,7 @@ const mountDetail = async () => {
   await router.push('/asset/detail/asset-uuid-1')
   await router.isReady()
   return mount(AssetDetail, {
-    global: { ...globalOptions, plugins: [antdPlugin, router] },
+    global: { ...globalOptions, plugins: [antdPlugin, createPinia(), router] },
   })
 }
 

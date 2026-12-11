@@ -48,7 +48,7 @@ public class AssetService {
 
   public AssetDetailResponse detail(CurrentSession session, String id) {
     AssetRecord record = requireAsset(id);
-    return buildDetail(record);
+    return buildDetail(session, record);
   }
 
   public List<AssetSimpleResponse> batch(CurrentSession session, List<String> ids) {
@@ -79,7 +79,7 @@ public class AssetService {
     record.setUpdatedAt(now);
     assetMapper.insertAsset(record);
     insertLog(record.getId(), "receive", session.getUserId(), null, "入库登记");
-    return buildDetail(record);
+    return buildDetail(session, record);
   }
 
   @Transactional
@@ -107,7 +107,7 @@ public class AssetService {
       throw new BusinessException(409, "资产已被他人修改，请刷新后重试");
     }
     insertLog(record.getId(), "update", session.getUserId(), null, "更新资产信息");
-    return buildDetail(requireAsset(id));
+    return buildDetail(session, requireAsset(id));
   }
 
   @Transactional
@@ -149,7 +149,7 @@ public class AssetService {
       throw new BusinessException(409, "资产已被他人修改，请刷新后重试");
     }
     insertLog(record.getId(), action, session.getUserId(), record.getOwnerId(), request.getRemark());
-    return buildDetail(requireAsset(id));
+    return buildDetail(session, requireAsset(id));
   }
 
   /** 资产状态机转移矩阵：stock → in_use(claim) → stock(receive)，stock/in_use → scrapped(终态)。 */
@@ -185,7 +185,7 @@ public class AssetService {
     return record;
   }
 
-  private AssetDetailResponse buildDetail(AssetRecord record) {
+  private AssetDetailResponse buildDetail(CurrentSession session, AssetRecord record) {
     AssetDetailResponse response = new AssetDetailResponse();
     response.setId(record.getId());
     response.setAssetNo(record.getAssetNo());
@@ -200,7 +200,8 @@ public class AssetService {
     response.setPurchaseDate(record.getPurchaseDate() == null ? null : record.getPurchaseDate().toString());
     response.setCreatedAt(DateTimeUtils.toIsoString(record.getCreatedAt()));
     response.setUpdatedAt(DateTimeUtils.toIsoString(record.getUpdatedAt()));
-    response.setRelatedTickets(assetMapper.listRelatedTickets(record.getId()));
+    response.setRelatedTickets(assetMapper.listRelatedTickets(record.getId(), session.getUserId(),
+        authService.hasPermission(session, "ticket:view")));
     return response;
   }
 
