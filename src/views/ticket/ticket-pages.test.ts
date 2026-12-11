@@ -79,16 +79,17 @@ const mountPage = async (
   stubs: StubOverrides = {},
   realPermission = false,
   prepare?: () => void,
+  initialQuery = '',
 ) => {
   const pinia = createPinia()
   setActivePinia(pinia)
   prepare?.()
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path, component }],
+    routes: [{ path, component }, { path: '/away', component: { template: '<div />' } }],
   })
   const target = path.replace(':id', ticket.id)
-  await router.push(target)
+  await router.push(target + initialQuery)
   await router.isReady()
   const pageStubs: Record<string, { template: string }> = { ...globalOptions.stubs, ...stubs }
   if (realPermission) {
@@ -121,6 +122,21 @@ describe('ticket pages person contract', () => {
     vi.mocked(getTicketCommentsApi).mockResolvedValue([])
     vi.mocked(getAssetBatchApi).mockResolvedValue([])
     vi.mocked(ticketActionApi).mockResolvedValue(ticket)
+  })
+
+  it('restores the deadline window and page when returning to the queue', async () => {
+    const cutoff = '2026-07-01T09:00:00Z'
+    const wrapper = await mountPage('/ops/ticket/list', TicketList, {}, false, undefined,
+      '?deadline=overdue&deadlineAsOf=' + encodeURIComponent(cutoff) + '&page=2')
+    await flushPromises()
+    const query = { deadline: 'overdue', deadlineAsOf: cutoff, page: 2 }
+    expect(getTicketListApi).toHaveBeenLastCalledWith(expect.objectContaining(query))
+    const router = wrapper.vm.$router
+    await router.push('/away')
+    vi.mocked(getTicketListApi).mockClear()
+    router.back()
+    await vi.waitFor(() => expect(getTicketListApi).toHaveBeenLastCalledWith(expect.objectContaining(query)))
+    wrapper.unmount()
   })
 
   it('renders person names and submits assigneeId from the list', async () => {

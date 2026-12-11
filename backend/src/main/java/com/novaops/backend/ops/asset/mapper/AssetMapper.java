@@ -24,6 +24,8 @@ public interface AssetMapper {
 
   AssetRecord findAsset(@Param("id") String id);
 
+  AssetRecord lockAsset(@Param("id") String id);
+
   void insertAsset(AssetRecord record);
 
   int updateAsset(AssetRecord record);
@@ -34,5 +36,6 @@ public interface AssetMapper {
 
   List<AssetLogRecord> listLogs(@Param("assetId") String assetId);
 
-  List<RelatedTicket> listRelatedTickets(@Param("assetId") String assetId);
+  List<RelatedTicket> listRelatedTickets(
+      @Param("assetId") String assetId, @Param("viewerId") String viewerId, @Param("canViewAll") boolean canViewAll);
 }

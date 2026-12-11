@@ -51,6 +51,13 @@
     limit 1
   </select>
 
+  <select id="lockAsset" resultType="com.novaops.backend.ops.asset.model.AssetRecord">
+    select id, name, asset_no, status
+    from biz_asset
+    where id = #{id} and deleted = 0
+    for update
+  </select>
+
   <insert id="insertAsset" parameterType="com.novaops.backend.ops.asset.model.AssetRecord">
     insert into biz_asset (
       id, asset_no, name, type, status, owner_id, location,
@@ -106,6 +113,7 @@
     left join sys_user u on u.id = t.assignee_id
     inner join biz_ticket_asset_rel r on r.ticket_id = t.id
     where r.asset_id = #{assetId}
+    <if test="!canViewAll">and t.assignee_id = #{viewerId,jdbcType=VARCHAR}</if>
     order by t.updated_at desc
     limit 8
   </select>

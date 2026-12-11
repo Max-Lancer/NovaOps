@@ -11,6 +11,7 @@ import {
 import type { AgentTaskAuditDto, AgentTaskDto, AgentTaskStepDto } from '@/api/agentTask'
 import type { TaskStepView } from '@/components/agent/TaskTimeline.vue'
 import TaskTimeline from '@/components/agent/TaskTimeline.vue'
+import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
 import { parseStepObservation, stepSpanText } from '@/utils/taskStep'
 
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
@@ -208,6 +209,7 @@ onBeforeUnmount(() => controller?.abort())
             <div v-if="totalDuration" class="report-meta">总耗时 {{ totalDuration }}</div>
             <Preview editor-id="agent-tasks-result" :model-value="result" />
           </a-card>
+          <TaskEvidencePanel :task-id="selectedId" />
           <a-card v-if="audits.length" class="tasks-card" :bordered="false" title="审计明细">
             <a-collapse ghost>
               <a-collapse-panel v-for="audit in audits" :key="audit.id" :header="audit.toolName || '未知工具'">

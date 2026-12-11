@@ -39,7 +39,7 @@ class RagPipelineTest {
   void setUp() {
     retriever = Mockito.mock(KbRetrievalService.class);
     gateway = Mockito.mock(AgentModelGateway.class);
-    pipeline = new RagPipeline(retriever, gateway, 5, 0.55, 0.5, true);
+    pipeline = new RagPipeline(retriever, gateway, 5, 0.55, new RagEvidenceSelector(gateway, 0.5), true);
     route = new RouteDecision(QueryRoute.RAG, "具体知识问题");
     chunk = new RetrievalChunk("chunk-12", "doc-1", "Guide.md", "pnpm add vue-element-plus-x", 0.86);
     when(gateway.rewrite(anyString(), anyList())).thenAnswer(invocation -> invocation.getArgument(0));
@@ -57,6 +57,27 @@ class RagPipelineTest {
     verify(retriever, times(1)).retrieve(anyString(), anyInt(), anyDouble(), anyString());
     assertTrue(outcome.state().retrievalExecuted());
     assertTrue(outcome.state().retrievedChunks().isEmpty());
+    verify(gateway, never()).generateRagAnswer(anyString(), anyList());
+  }
+
+  @Test
+  void unresolvedScopeDoesNotRunRerankingOrGeneration() {
+    var cases = java.util.Map.of(
+        RetrievalResult.Scope.NOT_FOUND, "document_scope_not_found",
+        RetrievalResult.Scope.AMBIGUOUS, "document_scope_ambiguous",
+        RetrievalResult.Scope.NOT_READY, "document_scope_not_ready");
+    cases.forEach((scope, reason) -> {
+      when(retriever.retrieve(anyString(), anyInt(), anyDouble(), anyString()))
+          .thenReturn(new RetrievalResult(List.of(), scope));
+      var outcome = pipeline.execute("只查这份手册", List.of(), routedQuery("手册检索"));
+      assertEquals(ValidationStatus.NO_EVIDENCE, outcome.response().validationStatus());
+      assertEquals(reason, outcome.response().validationReason());
+      assertFalse(outcome.response().retrievalExecuted());
+      assertFalse(outcome.response().retrievalTrace().originalQueryFallbackAttempted());
+      assertTrue(outcome.response().citations().isEmpty());
+    });
+    verify(retriever, times(cases.size())).retrieve(anyString(), anyInt(), anyDouble(), anyString());
+    verify(gateway, never()).validateRetrieval(anyString(), anyList());
     verify(gateway, never()).generateRagAnswer(anyString(), anyList());
   }
 
@@ -109,8 +130,24 @@ class RagPipelineTest {
   }
 
   @Test
+  void unavailableDocumentScopeDuringFallbackDoesNotGenerateAnswer() {
+    when(retriever.retrieve("改写后的检索词", 3, 0.55, "Guide"))
+        .thenReturn(new RetrievalResult(List.of()));
+    when(retriever.retrieve("原始提问", 3, 0.55, "Guide"))
+        .thenReturn(new RetrievalResult(List.of(), RetrievalResult.Scope.NOT_READY));
+
+    var outcome = pipeline.execute("原始提问", List.of(), routedQuery("改写后的检索词"));
+
+    assertEquals(ValidationStatus.NO_EVIDENCE, outcome.response().validationStatus());
+    assertEquals("document_scope_not_ready", outcome.response().validationReason());
+    assertTrue(outcome.response().retrievalTrace().originalQueryFallbackAttempted());
+    verify(gateway, never()).validateRetrieval(anyString(), anyList());
+    verify(gateway, never()).generateRagAnswer(anyString(), anyList());
+  }
+
+  @Test
   void disablingOriginalQueryFallbackPreservesSingleQueryBaseline() {
-    var baseline = new RagPipeline(retriever, gateway, 5, 0.55, 0.5, false);
+    var baseline = new RagPipeline(retriever, gateway, 5, 0.55, new RagEvidenceSelector(gateway, 0.5), false);
     when(retriever.retrieve("改写后的检索词", 3, 0.55, "Guide"))
         .thenReturn(new RetrievalResult(List.of()));
 

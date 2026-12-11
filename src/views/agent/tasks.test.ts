@@ -13,6 +13,7 @@ vi.mock('@/api/agentTask', () => ({
   listTasksApi: vi.fn().mockResolvedValue([]),
   getTaskApi: vi.fn(),
   getTaskAuditsApi: vi.fn().mockResolvedValue([]),
+  getTaskEvidenceApi: vi.fn().mockResolvedValue([]),
   getTaskStatsApi: vi.fn(),
   createTaskApi: vi.fn(),
   confirmTaskApi: vi.fn(),
@@ -107,7 +108,7 @@ describe('AgentTasks', () => {
   })
 
   it('shows step timeline and audit details of a selected task', async () => {
-    const { getTaskApi, getTaskAuditsApi } = await api()
+    const { getTaskApi, getTaskAuditsApi, getTaskEvidenceApi } = await api()
     vi.mocked(getTaskApi).mockResolvedValue({
       task: doneTask,
       steps: [
@@ -147,6 +148,11 @@ describe('AgentTasks', () => {
         createdAt: '2026-09-03T08:00:10',
       },
     ])
+    vi.mocked(getTaskEvidenceApi).mockResolvedValue([{
+      id: 'task-done:1', taskId: 'task-done', seq: 1, toolName: 'kb.search',
+      observationJson: JSON.stringify({ chunks: [{ chunkId: 'chunk-A', content: '完整 VPN 处置手册正文' }] }),
+      confirmed: false,
+    }])
 
     const wrapper = await mountTasks()
     await wrapper.get('.task-item').trigger('click')
@@ -159,6 +165,10 @@ describe('AgentTasks', () => {
     expect(wrapper.text()).toContain('审计明细')
     expect(wrapper.text()).toContain('放行')
     expect(wrapper.text()).toContain('共 3 条工单')
+    await wrapper.findAll('button').find((button) => button.text() === '加载完整证据')!.trigger('click')
+    await flushPromises()
+    expect(getTaskEvidenceApi).toHaveBeenCalledWith('task-done')
+    expect(wrapper.text()).toContain('完整 VPN 处置手册正文')
   })
 
   it('reruns a failed task with the same goal and streams the new task', async () => {

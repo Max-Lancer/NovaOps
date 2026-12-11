@@ -5,10 +5,10 @@ import com.novaops.backend.agent.engine.AgentToolExecutor;
 import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolResult;
 import com.novaops.backend.agent.engine.ToolSchema;
+import com.novaops.backend.agent.service.RagEvidenceSelector;
 import com.novaops.backend.kb.dto.KnowledgeBaseMetadataDocument;
 import com.novaops.backend.kb.dto.KnowledgeBaseMetadataSnapshot;
 import com.novaops.backend.kb.dto.RetrievalChunk;
-import com.novaops.backend.common.util.StringUtils;
 import com.novaops.backend.kb.dto.RetrievalResult;
 import com.novaops.backend.kb.service.KbMetadataService;
 import com.novaops.backend.kb.service.KbRetrievalService;
@@ -24,7 +24,6 @@ import org.springframework.stereotype.Component;
  */
 public final class KbReadTools {
 
-  private static final int CHUNK_TEXT_LIMIT = 400;
   private static final int METADATA_DOCUMENT_LIMIT = 50;
 
   private KbReadTools() {
@@ -36,12 +35,15 @@ public final class KbReadTools {
   public static class KbSearchTool implements AgentToolExecutor {
 
     private final KbRetrievalService retrievalService;
+    private final RagEvidenceSelector evidenceSelector;
     private final double minScore;
 
     public KbSearchTool(
         KbRetrievalService retrievalService,
+        RagEvidenceSelector evidenceSelector,
         @Value("${app.agent.min-score:0.55}") double minScore) {
       this.retrievalService = retrievalService;
+      this.evidenceSelector = evidenceSelector;
       this.minScore = minScore;
     }
 
@@ -52,29 +54,48 @@ public final class KbReadTools {
         return ToolResult.failed("缺少必填参数：query");
       }
       int topK = ToolArgs.asInt(args, "topK", 5, 1, 8);
+      RetrievalResult result;
       try {
-        RetrievalResult result = retrievalService.retrieve(query, topK, minScore);
-        List<RetrievalChunk> chunks = result == null || result.chunks() == null
-            ? List.of()
-            : result.chunks();
-        if (chunks.isEmpty()) {
-          return ToolResult.empty("知识库中没有与查询相关的内容");
-        }
-        List<Map<String, Object>> hits = new ArrayList<>();
-        for (int index = 0; index < chunks.size(); index++) {
-          RetrievalChunk chunk = chunks.get(index);
-          Map<String, Object> hit = new LinkedHashMap<>();
-          hit.put("index", index + 1);
-          hit.put("chunkId", chunk.chunkId());
-          hit.put("documentName", chunk.documentName());
-          hit.put("score", chunk.score());
-          hit.put("content", truncate(chunk.content()));
-          hits.add(hit);
-        }
-        return ToolResult.ok(Map.of("query", query, "chunks", hits));
-      } catch (Exception ex) {
-        return ToolResult.failed("知识库检索服务暂不可用：" + ex.getMessage());
+        result = retrievalService.retrieve(query, topK, minScore);
+      } catch (RuntimeException ex) {
+        return ToolResult.failed("知识库检索服务暂不可用");
       }
+      if (result == null || result.isEmpty()) {
+        return ToolResult.empty("知识库中没有与查询相关的内容");
+      }
+      List<RetrievalChunk> chunks = result.chunks();
+      if (ctx.requireRelevantKnowledge()) {
+        try {
+          chunks = evidenceSelector.select(query, chunks);
+        } catch (RuntimeException ex) {
+          return ToolResult.failed("知识库相关性校验服务暂不可用");
+        }
+        if (chunks.isEmpty()) {
+          return ToolResult.empty("检索到的资料没有通过相关性校验");
+        }
+      }
+
+      List<Map<String, Object>> hits = new ArrayList<>();
+      for (int index = 0; index < chunks.size(); index++) {
+        RetrievalChunk chunk = chunks.get(index);
+        Map<String, Object> hit = new LinkedHashMap<>();
+        hit.put("index", index + 1);
+        hit.put("chunkId", chunk.chunkId());
+        hit.put("documentId", chunk.documentId());
+        hit.put("documentName", chunk.documentName());
+        hit.put("score", chunk.score());
+        // 完整正文交给任务证据层持久化；引擎只截断展示与模型观察。
+        hit.put("content", chunk.content());
+        hits.add(hit);
+      }
+      if (!ctx.requireRelevantKnowledge()) {
+        return ToolResult.ok(Map.of("query", query, "chunks", hits));
+      }
+      // 任务引擎可能截断模型观察，优先展示已校验片段。
+      Map<String, Object> evidence = new LinkedHashMap<>();
+      evidence.put("chunks", hits);
+      evidence.put("query", query);
+      return ToolResult.ok(evidence);
     }
 
     @Override
@@ -132,13 +153,4 @@ public final class KbReadTools {
     }
   }
 
-  private static String truncate(String text) {
-    if (text == null) {
-      return "";
-    }
-    // 按码点截断，避免 emoji 等代理对被切成乱码
-    return text.length() <= CHUNK_TEXT_LIMIT
-        ? text
-        : StringUtils.truncateByCodePoints(text, CHUNK_TEXT_LIMIT) + "…(片段截断)";
-  }
 }

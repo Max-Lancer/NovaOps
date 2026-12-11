@@ -50,8 +50,9 @@ class RagAuditSettingsTest {
   }
 
   private RagAuditSettings.Snapshot settings(String baseUrl, String completionPath) {
+    var gateway = mock(AgentModelGateway.class);
     var pipeline = new RagPipeline(
-        mock(KbRetrievalService.class), mock(AgentModelGateway.class), 5, 0.55, 0.5, true);
+        mock(KbRetrievalService.class), gateway, 5, 0.55, new RagEvidenceSelector(gateway, 0.5), true);
     var connection = new OpenAiConnectionProperties();
     connection.setBaseUrl(baseUrl);
     var chat = new OpenAiChatProperties();

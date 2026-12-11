@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
-import { RobotOutlined, UserOutlined } from '@ant-design/icons-vue'
+import { computed, defineAsyncComponent, nextTick, onDeactivated, ref, watch } from 'vue'
+import { FileTextOutlined, RobotOutlined, UserOutlined } from '@ant-design/icons-vue'
 import { BubbleList, Welcome, XSender } from 'vue-element-plus-x'
 import type { BubbleListItemProps } from 'vue-element-plus-x/types/BubbleList'
 import type { AgentPlanStepDto, CitationDto, QueryRoute, ValidationStatus } from '@/types/agent'
@@ -25,8 +25,17 @@ type ChatBubble = BubbleListItemProps & {
 }
 
 const { store, send, stop } = useChat()
+const bubbleListRef = ref<{ scrollToBottom: (smooth?: boolean) => void }>()
 const senderRef = ref<InstanceType<typeof XSender>>()
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
+const activeCitation = ref<CitationDto>()
+
+const closeCitation = () => {
+  activeCitation.value = undefined
+}
+
+watch(() => store.messages, closeCitation)
+onDeactivated(closeCitation)
 
 const routeLabel: Record<QueryRoute, string> = {
   METADATA: '元数据',
@@ -51,6 +60,52 @@ const validationLabel: Partial<Record<ValidationStatus, string>> = {
   SERVICE_UNAVAILABLE: '服务暂不可用',
 }
 
+const documentScopeHints: Record<string, { label: string; hint: string }> = {
+  document_scope_not_found: { label: '未找到指定文档', hint: '核对知识库里当前的完整文档标题。' },
+  document_scope_ambiguous: { label: '存在多份同名文档', hint: '请为目标文档使用唯一标题后再提问。' },
+  document_scope_not_ready: { label: '指定文档尚未就绪', hint: '确认文档已成功入库后再提问。' },
+}
+
+const validationText = (status?: ValidationStatus, reason?: string) => {
+  if (status === 'NO_EVIDENCE') {
+    if (reason && documentScopeHints[reason]) return documentScopeHints[reason].label
+    if (reason === 'no_retrieved_chunks') return '未找到相关资料'
+    if (reason === 'no_validated_chunks') return '检索到的资料不足以支持回答'
+  }
+  return status ? validationLabel[status] : undefined
+}
+
+const recovery = computed(() => {
+  const [question, answer] = store.messages.slice(-2)
+  if (answer?.role !== 'assistant' || question?.role !== 'user' || !question.content.trim()) return null
+
+  if (answer.validationStatus === 'SERVICE_UNAVAILABLE') {
+    return { answerId: answer.id, action: 'retry' as const, question: question.content }
+  }
+
+  if (answer.route === 'RAG' && answer.validationStatus === 'NO_EVIDENCE') {
+    return {
+      answerId: answer.id,
+      action: 'context' as const,
+      hint: documentScopeHints[answer.validationReason ?? '']?.hint
+        ?? (answer.validationReason === 'no_validated_chunks'
+          ? '补充具体故障现象或指定参考文档，帮助缩小检索范围。'
+          : '试着补充设备型号、错误码或文档名称。'),
+    }
+  }
+
+  return null
+})
+
+const retryLastQuestion = async (answerId: string) => {
+  const current = recovery.value
+  if (store.conversationBusy || current?.action !== 'retry' || current.answerId !== answerId) return
+  const sending = send(current.question)
+  await nextTick()
+  bubbleListRef.value?.scrollToBottom(false)
+  await sending
+}
+
 const bubbleItems = computed<ChatBubble[]>(() =>
   store.messages.map((item, index) => ({
     ...item,
@@ -67,14 +122,14 @@ const bubbleItems = computed<ChatBubble[]>(() =>
 
 const submit = async () => {
   const value = senderRef.value?.getModelValue().text.trim() || ''
-  if (!value || store.loading) return
+  if (!value || store.conversationBusy) return
   senderRef.value?.clear()
   await send(value)
   senderRef.value?.focus('end')
 }
 
 const askSuggestion = async (question: string) => {
-  if (store.loading) return
+  if (store.conversationBusy) return
   await send(question)
 }
 
@@ -127,6 +182,7 @@ const toggleReasoning = (key: string, activeKey: string|string[]) => {
 
       <BubbleList
         v-else
+        ref="bubbleListRef"
         class="bubble-list"
         :list="bubbleItems"
         max-height="100%"
@@ -156,34 +212,53 @@ const toggleReasoning = (key: string, activeKey: string|string[]) => {
                 <a-steps direction="vertical" size="small" :items="stepItems(item.steps)" />
               </a-collapse-panel>
             </a-collapse>
-            <Preview v-if="item.content" :editor-id="String(item.key)" :model-value="item.content" />
+            <Preview v-if="item.content" :editor-id="`nova-chat-${String(item.key)}`" :model-value="item.content" />
           </div>
         </template>
         <template #footer="{ item }">
           <div v-if="item.role === 'assistant'" class="answer-footer">
-            <div v-if="item.route" class="execution-summary">
-              <a-tag :color="routeColor[item.route]" :title="item.routeReason">
+            <div v-if="item.route || item.validationStatus" class="execution-summary">
+              <a-tag v-if="item.route" :color="routeColor[item.route]" :title="item.routeReason">
                 {{ routeLabel[item.route] }}
               </a-tag>
-              <a-tag v-if="item.retrievalExecuted">
-                检索 {{ item.retrievedCount || 0 }} 条 · 有效 {{ item.validatedCount || 0 }} 条
+              <a-tag v-if="item.retrievalExecuted && item.validationStatus !== 'SERVICE_UNAVAILABLE' && item.retrievedCount !== undefined && item.validatedCount !== undefined">
+                检索 {{ item.retrievedCount }} 条 · 有效 {{ item.validatedCount }} 条
               </a-tag>
               <a-tag
-                v-if="item.validationStatus && validationLabel[item.validationStatus]"
+                v-if="validationText(item.validationStatus, item.validationReason)"
                 :color="item.validationStatus === 'PASSED' ? 'success' : item.validationStatus === 'NO_EVIDENCE' ? 'default' : 'warning'"
                 :title="item.validationReason"
               >
-                {{ validationLabel[item.validationStatus] }}
+                {{ validationText(item.validationStatus, item.validationReason) }}
               </a-tag>
+            </div>
+            <div v-if="recovery?.answerId === item.key" class="answer-recovery">
+              <template v-if="recovery.action === 'context'">
+                <p>{{ recovery.hint }}</p>
+                <a-button size="small" :disabled="store.conversationBusy" @click="senderRef?.focus('end')">
+                  补充信息
+                </a-button>
+              </template>
+              <a-button v-else size="small" :disabled="store.conversationBusy" @click="retryLastQuestion(item.key)">
+                重试上一条问题
+              </a-button>
             </div>
             <div v-if="item.citations?.length" class="citations">
               <span class="footer-label">回答引用</span>
-              <a-tag v-for="citation in item.citations" :key="citation.chunkId" color="blue">
-                [{{ citation.index }}] {{ citation.documentName }}
-              </a-tag>
+              <button
+                v-for="citation in item.citations"
+                :key="citation.chunkId"
+                class="citation-trigger"
+                type="button"
+                aria-haspopup="dialog"
+                @click="activeCitation = citation"
+              >
+                <FileTextOutlined aria-hidden="true" />
+                <span>[{{ citation.index }}] {{ citation.documentName }}</span>
+              </button>
             </div>
             <a-collapse v-if="item.evidence?.length" class="evidence-list" ghost size="small">
-              <a-collapse-panel key="evidence" :header="`查看 ${item.evidence.length} 条原始检索证据`">
+              <a-collapse-panel key="evidence" :header="`查看 ${item.evidence.length} 条通过校验的证据`">
                 <article v-for="evidence in item.evidence" :key="evidence.chunkId" class="evidence-card">
                   <div class="evidence-heading">
                     <strong>[{{ evidence.index }}] {{ evidence.documentName }}</strong>
@@ -205,6 +280,22 @@ const toggleReasoning = (key: string, activeKey: string|string[]) => {
       </BubbleList>
     </div>
 
+    <a-modal
+      :open="Boolean(activeCitation)"
+      :footer="null"
+      :width="600"
+      :z-index="1100"
+      @cancel="closeCitation"
+    >
+      <template #title>
+        <span v-if="activeCitation" class="citation-title">[{{ activeCitation.index }}] {{ activeCitation.documentName }}</span>
+      </template>
+      <template v-if="activeCitation">
+        <pre v-if="activeCitation.content?.trim()" class="citation-excerpt" tabindex="0" aria-label="引用原文">{{ activeCitation.content }}</pre>
+        <p v-else class="citation-empty">这条引用没有保存原文。</p>
+      </template>
+    </a-modal>
+
     <div class="sender-dock">
       <a-alert v-if="store.lastError" type="error" show-icon :message="store.lastError" closable />
       <XSender
@@ -214,6 +305,7 @@ const toggleReasoning = (key: string, activeKey: string|string[]) => {
         submit-type="enter"
         :max-length="4000"
         :loading="store.loading"
+        :disabled="store.openingConversation"
         clearable
         @submit="submit"
         @cancel="stop"
@@ -252,7 +344,65 @@ const toggleReasoning = (key: string, activeKey: string|string[]) => {
 .bubble-list :deep(.markdown-preview .md-editor-preview){padding:0!important;color:var(--nova-text)}
 .answer-footer{display:grid;gap:8px;margin-top:8px}
 .execution-summary,.citations{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.answer-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--nova-text-secondary);
+  font-size: 12px;
+}
+.answer-recovery p {
+  margin: 0;
+}
 .footer-label{color:var(--nova-text-secondary);font-size:12px}
+.citation-trigger {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--nova-primary) 25%, var(--nova-border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--nova-primary) 6%, var(--nova-surface-elevated));
+  color: var(--nova-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.citation-trigger span,
+.citation-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.citation-trigger:hover {
+  border-color: var(--nova-primary);
+  background: color-mix(in srgb, var(--nova-primary) 12%, var(--nova-surface-elevated));
+}
+.citation-trigger:focus-visible,
+.citation-excerpt:focus-visible {
+  outline: 2px solid var(--nova-primary);
+  outline-offset: 2px;
+}
+.citation-excerpt {
+  max-height: min(55vh, 28rem);
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--nova-border);
+  border-radius: 8px;
+  background: var(--nova-surface);
+  color: var(--nova-text);
+  font: inherit;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.citation-empty {
+  margin: 0;
+  color: var(--nova-text-secondary);
+}
 .evidence-list{border-top:1px solid var(--nova-border)}
 .evidence-list :deep(.ant-collapse-header){padding:8px 0!important;color:var(--nova-text-secondary)!important;font-size:13px}
 .evidence-list :deep(.ant-collapse-content-box){display:grid;gap:10px;padding:0!important}

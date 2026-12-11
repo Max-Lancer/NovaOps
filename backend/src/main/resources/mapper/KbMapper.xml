@@ -10,6 +10,17 @@
   <update id="updateStatus">update kb_document set status=#{status},chunk_count=#{chunkCount},error_msg=#{errorMsg},updated_at=now() where id=#{id}</update>
   <update id="updateTitle">update kb_document set title=#{title},updated_at=now() where id=#{id} and deleted=0</update>
   <update id="updateFileMeta">update kb_document set file_name=#{fileName},file_type=#{fileType},file_size=#{fileSize},storage_path=#{storagePath},content_hash=#{contentHash},updated_at=now() where id=#{id} and deleted=0</update>
+  <select id="findByCurrentTitle" resultType="com.novaops.backend.kb.model.KbDocumentRecord">
+    select id, title, status from kb_document
+    where title = #{title} and deleted = 0
+  </select>
+  <select id="findCurrentChunks" resultType="com.novaops.backend.kb.dto.CurrentKbChunk">
+    select c.id as chunk_id, c.document_id, d.title as document_name, c.content
+    from kb_chunk c
+    join kb_document d on d.id = c.document_id and d.deleted = 0 and d.status = 'READY'
+    where c.id in
+    <foreach collection="chunkIds" item="chunkId" open="(" separator="," close=")">#{chunkId}</foreach>
+  </select>
   <insert id="insertChunks">
     insert into kb_chunk(id,document_id,chunk_index,content,vector_id) values
     <foreach collection="records" item="record" separator=",">(#{record.id},#{record.documentId},#{record.chunkIndex},#{record.content},#{record.vectorId})</foreach>

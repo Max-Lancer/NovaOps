@@ -1,5 +1,7 @@
 export type TicketStatus = 'pending' | 'claiming' | 'processing' | 'review' | 'done'
 
+export type TicketDeadlineFilter = 'due-soon' | 'overdue'
+
 export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent'
 
 export type TicketActionType =
@@ -53,15 +55,26 @@ export interface TicketListItemDto {
   creatorName: string
   createdAt: string
   updatedAt: string
+  dueDate?: string
   assetIds: string[]
 }
 
 export interface TicketDetailDto extends TicketListItemDto {
   description: string
-  dueDate?: string
   timeline: TicketTimelineItemDto[]
   comments: TicketCommentDto[]
   attachments: TicketAttachmentDto[]
+}
+
+export interface ReportedTicketDto {
+  id: string
+  title: string
+  status: TicketStatus
+  priority: TicketPriority
+  createdAt: string
+  updatedAt: string
+  description?: string | null
+  progress: { status: TicketStatus; at: string }[]
 }
 
 export interface TicketListQueryDto {
@@ -72,6 +85,8 @@ export interface TicketListQueryDto {
   keyword?: string
   startDate?: string
   endDate?: string
+  deadline?: TicketDeadlineFilter
+  deadlineAsOf?: string
 }
 
 export interface CreateTicketDto {

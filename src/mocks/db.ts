@@ -78,8 +78,8 @@ const users: Record<string, MockUser> = {
 const dynamicUsers = new Map<string, MockUser>()
 
 export const roles: RoleDto[] = [
-  { id: 'role-admin', code: 'admin', name: '管理员', description: '管理用户、身份、知识库以及全部业务数据', permissions: ['auth:user:manage', 'dashboard:view', 'ticket:view', 'asset:view', 'kb:view', 'kb:edit', 'agent:chat', 'system:observe'] },
-  { id: 'role-staff', code: 'staff', name: '运维人员', description: '处理工单、资产与使用智能问答', permissions: ['dashboard:view', 'ticket:view', 'ticket:create', 'asset:view', 'agent:chat'] },
+  { id: 'role-admin', code: 'admin', name: '管理员', description: '管理用户、身份、知识库以及全部业务数据', permissions: ['auth:user:manage', 'dashboard:view', 'ticket:view', 'asset:view', 'kb:view', 'kb:edit', 'agent:chat', 'agent:task', 'system:observe'] },
+  { id: 'role-staff', code: 'staff', name: '运维人员', description: '处理工单、资产与使用智能助手', permissions: ['dashboard:view', 'ticket:view', 'ticket:create', 'asset:view', 'agent:chat', 'agent:task'] },
   { id: 'role-guest', code: 'guest', name: '访客', description: '只读访问授权看板与智能问答', permissions: ['dashboard:view', 'agent:chat'] },
   { id: 'role-member', code: 'member', name: '普通成员', description: '注册用户默认身份：只读看板、提交工单与智能问答', permissions: ['dashboard:view', 'ticket:create', 'agent:chat'] },
 ]
@@ -143,6 +143,7 @@ const permissionMap: Record<string, string[]> = {
     'asset:view',
     'asset:create',
     'asset:edit',
+    'asset:inspect',
     'asset:claim',
     'asset:scrap',
     'kb:view',
@@ -164,6 +165,7 @@ const permissionMap: Record<string, string[]> = {
     'ticket:advance',
     'ticket:claim:approve',
     'asset:view',
+    'asset:inspect',
     'asset:claim',
     'agent:chat',
     'agent:task',
@@ -178,7 +180,7 @@ const labels: Record<string, string> = {
   'ticket:claim': '待接与我的工单', 'ticket:claim:approve': '审批接单', 'system:observe': '查看系统详情',
   'ticket:assign': '指派工单', 'ticket:transfer': '转派工单', 'ticket:close': '关闭工单', 'ticket:comment': '评论工单',
   'ticket:advance': '提交复核', 'ticket:approve': '复核通过', 'ticket:reject': '驳回复核', 'asset:view': '访问资产',
-  'asset:create': '新增资产', 'asset:edit': '编辑资产', 'asset:claim': '领用与接收资产', 'asset:scrap': '报废资产',
+  'asset:create': '新增资产', 'asset:edit': '编辑资产', 'asset:inspect': '执行资产巡检', 'asset:claim': '领用与接收资产', 'asset:scrap': '报废资产',
   'kb:view': '访问知识库', 'kb:edit': '维护知识库文档', 'agent:chat': '使用智能问答', 'agent:task': '使用智能体任务',
 }
 const groupNames: Record<string, string> = { dashboard: '看板', ticket: '工单', asset: '资产', kb: '知识库', agent: '智能体', system: '系统' }

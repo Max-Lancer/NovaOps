@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { message } from 'ant-design-vue'
 import dayjs from 'dayjs'
 import {
   CloseOutlined,
@@ -13,6 +14,8 @@ import {
 } from '@ant-design/icons-vue'
 import { useChatStore } from '@/store/chat'
 import { usePermissionStore } from '@/store/permission'
+import { AGENT_CHAT, AGENT_WORKSPACE } from '@/router/agentRoutes'
+import { useChatFloatPosition } from './useChatFloatPosition'
 
 const ChatCore = defineAsyncComponent(() => import('@/components/agent/ChatCore.vue'))
 
@@ -22,12 +25,19 @@ const chatStore = useChatStore()
 const permissionStore = usePermissionStore()
 
 const visible = ref(false)
+const opened = ref(false)
 const showHistory = ref(false)
 const historyLoading = ref(false)
 
-// 当处于独立的 /agent/chat 完整页面时，隐藏浮窗和悬浮按钮
-const isAgentChatPage = computed(() => route.path.startsWith('/agent/chat'))
+const isAgentPage = computed(() => route.matched.some((record) => record.path === AGENT_WORKSPACE))
 const hasPermission = computed(() => permissionStore.hasPermission('agent:chat'))
+
+const hideWidget = () => {
+  visible.value = false
+  showHistory.value = false
+}
+const { edge, style, panelStyle, dragging, start, move, finish, ignoreClick, shortcut } =
+  useChatFloatPosition(hideWidget)
 
 // 格式化历史会话时间
 const formatTime = (timeStr?: string) => {
@@ -45,12 +55,22 @@ const formatTime = (timeStr?: string) => {
 
 // 切换浮窗显示状态
 const toggleWidget = () => {
-  visible.value = !visible.value
   if (visible.value) {
-    void loadHistory()
-  } else {
-    showHistory.value = false
+    hideWidget()
+    return
   }
+  opened.value = true
+  visible.value = true
+  void loadHistory()
+}
+
+const clickLauncher = (event: MouseEvent) => {
+  if (!ignoreClick(event)) toggleWidget()
+}
+
+const finishPointer = (event: PointerEvent) => {
+  // 触控拖动结束后，部分浏览器的下一次轻点只有 pointerup。
+  if (finish(event)) toggleWidget()
 }
 
 // 加载历史会话
@@ -80,42 +100,44 @@ const selectConversation = async (id: string) => {
     return
   }
   try {
-    await chatStore.openConversation(id)
-  } finally {
-    showHistory.value = false
+    if (await chatStore.openConversation(id)) showHistory.value = false
+  } catch (error) {
+    message.error((error as Error).message || '对话记录加载失败')
   }
 }
 
 // 新建对话
 const handleNewChat = () => {
-  chatStore.newConversation()
-  showHistory.value = false
+  if (chatStore.newConversation()) showHistory.value = false
 }
 
 // 展开至全屏完整问答页
 const handleExpandFull = () => {
-  visible.value = false
-  showHistory.value = false
-  void router.push('/agent/chat')
+  hideWidget()
+  void router.push(AGENT_CHAT)
 }
 
 // 路由切换时如进入独立问答页则自动收起
 watch(
-  () => route.path,
-  (newPath) => {
-    if (newPath.startsWith('/agent/chat')) {
-      visible.value = false
-      showHistory.value = false
-    }
+  isAgentPage,
+  (inAgentWorkspace) => {
+    if (inAgentWorkspace) hideWidget()
   },
 )
 </script>
 
 <template>
-  <div v-if="hasPermission && !isAgentChatPage" class="chat-float-container">
+  <div
+    v-if="hasPermission && !isAgentPage" class="chat-float-container"
+    :class="{ 'is-dragging': dragging, 'is-docked-left': edge === 'left', 'is-docked-right': edge === 'right' }"
+    :style="style"
+  >
     <!-- 对话小浮窗面板 -->
     <Transition name="widget-fade-scale">
-      <section v-if="visible" class="chat-widget-panel" aria-label="NovaOps AI 悬浮助手">
+      <section
+        v-if="opened" v-show="visible" id="novaops-ai-float-panel"
+        class="chat-widget-panel" :style="panelStyle" aria-label="NovaOps AI 悬浮助手"
+      >
         <!-- 浮窗头部 -->
         <header class="widget-header">
           <div class="header-info">
@@ -124,7 +146,6 @@ watch(
             </span>
             <div class="widget-title-wrap">
               <div class="widget-title">Nova AI 助手</div>
-              <div class="widget-status"><i class="status-dot"></i> 在线服务中</div>
             </div>
           </div>
           <div class="header-actions">
@@ -140,7 +161,7 @@ watch(
               </button>
             </a-tooltip>
             <a-tooltip title="新建对话">
-              <button type="button" class="action-btn" aria-label="新建对话" @click="handleNewChat">
+              <button type="button" class="action-btn" aria-label="新建对话" :disabled="chatStore.conversationBusy" @click="handleNewChat">
                 <PlusOutlined />
               </button>
             </a-tooltip>
@@ -170,7 +191,7 @@ watch(
                   <span>历史会话</span>
                   <span class="drawer-count">({{ chatStore.conversations.length }})</span>
                 </div>
-                <button type="button" class="drawer-new-btn" @click="handleNewChat">
+                <button type="button" class="drawer-new-btn" :disabled="chatStore.conversationBusy" @click="handleNewChat">
                   <PlusOutlined />
                   <span>新对话</span>
                 </button>
@@ -178,7 +199,7 @@ watch(
 
               <!-- 历史列表 -->
               <div class="drawer-list-wrap">
-                <a-spin :spinning="historyLoading">
+                <a-spin :spinning="historyLoading || chatStore.openingConversation">
                   <ul v-if="chatStore.conversations.length" class="history-list">
                     <li
                       v-for="item in chatStore.conversations"
@@ -202,7 +223,7 @@ watch(
                       <MessageOutlined />
                     </div>
                     <p>暂无历史对话</p>
-                    <button type="button" class="empty-action-btn" @click="handleNewChat">
+                    <button type="button" class="empty-action-btn" :disabled="chatStore.conversationBusy" @click="handleNewChat">
                       开启新对话
                     </button>
                   </div>
@@ -222,20 +243,30 @@ watch(
       </section>
     </Transition>
 
-    <!-- 右下角悬浮触发按钮 -->
+    <!-- 可拖动的问答入口 -->
     <button
       type="button"
       class="chat-float-btn"
       :class="{ 'is-active': visible }"
-      aria-label="打开智能问答"
-      @click="toggleWidget"
+      :aria-label="visible ? '收起智能问答' : '打开智能问答'"
+      :aria-expanded="visible"
+      :aria-controls="opened ? 'novaops-ai-float-panel' : undefined"
+      aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+Home"
+      title="拖动调整位置，贴近左右边缘可收起"
+      @pointerdown="start"
+      @pointermove="move"
+      @pointerup="finishPointer"
+      @pointercancel="finish($event, true)"
+      @lostpointercapture="finish($event, true)"
+      @keydown="shortcut"
+      @click="clickLauncher"
     >
       <span class="btn-glow"></span>
       <span class="btn-icon">
         <CloseOutlined v-if="visible" />
         <CustomerServiceOutlined v-else />
       </span>
-      <span v-if="!visible" class="btn-label">AI 助手</span>
+      <span v-if="!visible && !edge" class="btn-label">AI 助手</span>
     </button>
   </div>
 </template>
@@ -243,13 +274,14 @@ watch(
 <style scoped>
 .chat-float-container {
   position: fixed;
-  right: 24px;
-  bottom: 24px;
   z-index: 1050;
+  display: flex;
+  justify-content: center;
   pointer-events: none;
 }
 
-.chat-float-container * {
+.chat-float-btn,
+.chat-widget-panel {
   pointer-events: auto;
 }
 
@@ -258,26 +290,29 @@ watch(
   position: relative;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
+  flex-shrink: 0;
+  width: 100%;
   height: 48px;
-  padding: 0 18px 0 14px;
+  padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--nova-primary) 40%, transparent);
   border-radius: 999px;
   background: linear-gradient(135deg, var(--nova-primary), color-mix(in srgb, var(--nova-primary) 80%, #000));
   color: #fff;
   font-size: 14px;
   font-weight: 600;
-  cursor: pointer;
+  cursor: grab;
+  touch-action: none;
   box-shadow: 0 8px 24px color-mix(in srgb, var(--nova-primary) 42%, transparent),
               0 2px 6px rgba(0, 0, 0, 0.12);
-  transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s;
   overflow: hidden;
   user-select: none;
 }
 
 .chat-float-btn.is-active {
-  width: 48px;
-  height: 48px;
+  max-width: 48px;
   padding: 0;
   justify-content: center;
   background: var(--nova-surface-elevated);
@@ -287,7 +322,7 @@ watch(
 }
 
 .chat-float-btn:hover {
-  transform: translateY(-2px) scale(1.02);
+  transform: translateY(-2px);
   box-shadow: 0 12px 30px color-mix(in srgb, var(--nova-primary) 55%, transparent),
               0 4px 10px rgba(0, 0, 0, 0.15);
 }
@@ -332,15 +367,33 @@ watch(
   opacity: 1;
 }
 
+.is-docked-left .chat-float-btn {
+  border-radius: 0 12px 12px 0;
+}
+
+.is-docked-right .chat-float-btn {
+  border-radius: 12px 0 0 12px;
+}
+
+.is-dragging .chat-float-btn {
+  cursor: grabbing;
+  transition: none;
+}
+
+.is-dragging .chat-float-btn,
+.is-docked-left .chat-float-btn,
+.is-docked-right .chat-float-btn {
+  transform: none;
+}
+
+.chat-float-btn:focus-visible {
+  outline: 2px solid var(--nova-primary);
+  outline-offset: -3px;
+}
+
 /* 浮窗面板 */
 .chat-widget-panel {
   position: absolute;
-  right: 0;
-  bottom: 60px;
-  width: 400px;
-  height: 590px;
-  max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 100px);
   display: grid;
   grid-template-rows: auto 1fr;
   border-radius: 16px;
@@ -390,22 +443,6 @@ watch(
   font-weight: 600;
   color: var(--nova-text);
   line-height: 1.2;
-}
-
-.widget-status {
-  font-size: 11px;
-  color: var(--nova-text-secondary);
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #22c55e;
-  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.2);
 }
 
 .header-actions {
