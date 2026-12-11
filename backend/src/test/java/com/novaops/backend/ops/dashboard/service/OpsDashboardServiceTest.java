@@ -11,6 +11,7 @@ import com.novaops.backend.ops.dashboard.dto.DashboardMetricsResponse;
 import com.novaops.backend.ops.dashboard.mapper.OpsDashboardMapper;
 import com.novaops.backend.ops.dashboard.model.NamedCount;
 import com.novaops.backend.ops.dashboard.model.TicketOverviewRow;
+import com.novaops.backend.ops.ticket.mapper.TicketMapper;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,7 +24,7 @@ class OpsDashboardServiceTest {
   @BeforeEach
   void setUp() {
     dashboardMapper = mock(OpsDashboardMapper.class);
-    dashboardService = new OpsDashboardService(dashboardMapper);
+    dashboardService = new OpsDashboardService(dashboardMapper, mock(TicketMapper.class));
     when(dashboardMapper.countCreatedByDay(any(), any())).thenReturn(List.of());
     when(dashboardMapper.countClosedByDay(any(), any())).thenReturn(List.of());
     when(dashboardMapper.countByStatus(any(), any())).thenReturn(List.of());

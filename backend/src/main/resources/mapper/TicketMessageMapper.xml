@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.novaops.backend.ops.ticket.mapper.TicketMessageMapper">
+  <sql id="messageFields">
+    m.id, m.author_id, u.display_name as author_name, m.content, m.created_at
+  </sql>
+
+  <select id="findClientMessage" resultType="com.novaops.backend.ops.ticket.model.TicketMessage">
+    select <include refid="messageFields" />
+    from biz_ticket_message m
+    join sys_user u on u.id = m.author_id
+    where m.ticket_id = #{ticketId} and m.author_id = #{authorId}
+      and m.client_message_id = #{clientMessageId}
+  </select>
+
+  <select id="list" resultType="com.novaops.backend.ops.ticket.model.TicketMessage">
+    select <include refid="messageFields" />
+    from biz_ticket_message m
+    join sys_user u on u.id = m.author_id
+    where m.ticket_id = #{ticketId}
+    <choose>
+      <when test="afterId != null">and m.id &gt; #{afterId} order by m.id asc</when>
+      <otherwise>
+        <if test="beforeId != null">and m.id &lt; #{beforeId}</if>
+        order by m.id desc
+      </otherwise>
+    </choose>
+    limit #{limit}
+  </select>
+
+  <select id="contains" resultType="boolean">
+    select exists (select 1 from biz_ticket_message where ticket_id = #{ticketId} and id = #{messageId})
+  </select>
+
+  <insert id="markRead">
+    insert into biz_ticket_message_read (ticket_id, user_id, last_read_id, handoff_pending)
+    values (#{ticketId}, #{userId}, #{lastReadId}, false)
+    on duplicate key update last_read_id = greatest(last_read_id, #{lastReadId}), handoff_pending = false
+  </insert>
+
+  <select id="summaries" resultType="com.novaops.backend.ops.ticket.dto.TicketMessageSummary">
+    select t.id as ticket_id,
+           (select count(*) from biz_ticket_message m
+            where m.ticket_id = t.id and m.author_id &lt;&gt; #{userId}
+              and m.id &gt; coalesce(r.last_read_id, 0)) as unread_count,
+           coalesce(r.handoff_pending, false) as handoff_pending
+    from biz_ticket t
+    left join biz_ticket_message_read r on r.ticket_id = t.id and r.user_id = #{userId}
+    where (t.creator_id = #{userId} or t.assignee_id = #{userId})
+      and t.assignee_id is not null and t.status in ('processing', 'review', 'done')
+      and t.id in
+      <foreach collection="ticketIds" item="id" open="(" close=")" separator=",">
+        #{id}
+      </foreach>
+  </select>
+
+  <insert id="insert">
+    insert into biz_ticket_message (ticket_id, author_id, client_message_id, content, created_at)
+    values (#{ticketId}, #{authorId}, #{clientMessageId}, #{content}, #{createdAt})
+  </insert>
+</mapper>

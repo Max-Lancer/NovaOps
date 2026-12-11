@@ -69,6 +69,9 @@ export interface AgentTaskStatsDto {
 
 export const createTaskApi = (goal: string) => request.post<{ taskId: string }>('/agent/tasks', { goal })
 
+export const createTicketDiagnosisApi = (ticketId: string) =>
+  request.post<{ taskId: string }>('/agent/tasks/diagnosis', { ticketId })
+
 export const confirmTaskApi = (id: string, confirmationId: string, approved: boolean) =>
   request.post<{ taskId: string; approved: boolean }>(`/agent/tasks/${id}/confirm`, { confirmationId, approved })
 

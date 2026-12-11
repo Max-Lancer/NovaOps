@@ -1,7 +1,6 @@
 package com.novaops.backend.agent.service;
 
 import com.novaops.backend.agent.dto.CitationDto;
-import com.novaops.backend.agent.model.ChunkRelevance;
 import com.novaops.backend.agent.model.ConversationTurn;
 import com.novaops.backend.agent.model.GeneratedAnswer;
 import com.novaops.backend.agent.model.GroundingDecision;
@@ -14,9 +13,7 @@ import com.novaops.backend.agent.model.WorkflowResult;
 import com.novaops.backend.kb.dto.RetrievalChunk;
 import com.novaops.backend.kb.dto.RetrievalResult;
 import com.novaops.backend.kb.service.KbRetrievalService;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
@@ -33,20 +30,20 @@ public class RagPipeline {
   private final CitationIntegrityValidator citationValidator;
   private final int topK;
   private final double minScore;
-  private final double relevanceThreshold;
+  private final RagEvidenceSelector evidenceSelector;
 
   public RagPipeline(
       KbRetrievalService retrievalService,
       AgentModelGateway modelGateway,
       @Value("${app.agent.top-k:5}") int topK,
       @Value("${app.agent.min-score:0.55}") double minScore,
-      @Value("${app.agent.retrieval-validation-min-score:0.5}") double relevanceThreshold) {
+      RagEvidenceSelector evidenceSelector) {
     this.retrievalService = retrievalService;
     this.modelGateway = modelGateway;
     this.citationValidator = new CitationIntegrityValidator();
     this.topK = Math.max(1, topK);
     this.minScore = Math.max(0, Math.min(1, minScore));
-    this.relevanceThreshold = Math.max(0, Math.min(1, relevanceThreshold));
+    this.evidenceSelector = evidenceSelector;
   }
 
   public RagPipelineOutcome execute(String question, List<ConversationTurn> history, RouteDecision route) {
@@ -58,6 +55,9 @@ public class RagPipeline {
     try {
       RetrievalResult result = retrievalService.retrieve(
           retrievalQuery, requestedTopK, minScore, route.documentFilter());
+      if (result != null && result.scope() != RetrievalResult.Scope.AVAILABLE) {
+        return noDocumentScope(route, question, retrievalQuery, result.scope());
+      }
       retrieved = result == null || result.chunks() == null ? List.of() : List.copyOf(result.chunks());
     } catch (Exception ex) {
       return terminal(route, question, retrievalQuery, List.of(), List.of(), null, false, false,
@@ -70,7 +70,7 @@ public class RagPipeline {
 
     List<RetrievalChunk> validated;
     try {
-      validated = validateAndRerank(retrievalQuery, retrieved);
+      validated = evidenceSelector.select(retrievalQuery, retrieved);
     } catch (Exception ex) {
       return terminal(route, question, retrievalQuery, retrieved, List.of(), null, false, false,
           "retrieval_validator_unavailable", "检索结果校验服务暂不可用，请稍后重试。",
@@ -116,6 +116,26 @@ public class RagPipeline {
         lastFailure, VALIDATION_REFUSAL, ValidationStatus.FAILED);
   }
 
+  private RagPipelineOutcome noDocumentScope(
+      RouteDecision route, String question, String retrievalQuery, RetrievalResult.Scope scope) {
+    String reason = switch (scope) {
+      case NOT_FOUND -> "document_scope_not_found";
+      case AMBIGUOUS -> "document_scope_ambiguous";
+      case NOT_READY -> "document_scope_not_ready";
+      case AVAILABLE -> throw new IllegalArgumentException("Document scope is available");
+    };
+    String text = switch (scope) {
+      case NOT_FOUND -> "没有找到指定的知识库文档。请核对当前文档标题后重试。";
+      case AMBIGUOUS -> "知识库有多份同名文档。请为目标文档使用唯一标题后再提问。";
+      case NOT_READY -> "指定文档尚未就绪。请确认文档已成功入库后再提问。";
+      case AVAILABLE -> throw new IllegalArgumentException("Document scope is available");
+    };
+    var state = new RagExecutionState(question, retrievalQuery, false, List.of(), List.of(), null, false, false, reason);
+    var response = new WorkflowResult(QueryRoute.RAG, route.reason(), text, List.of(), List.of(), false,
+        0, 0, ValidationStatus.NO_EVIDENCE, reason, List.of(), List.of());
+    return new RagPipelineOutcome(response, state);
+  }
+
   private String rewriteOrOriginal(String question, List<ConversationTurn> history) {
     // 无会话历史就没有指代可补全，改写只会原样返回，直接跳过这次模型调用
     if (history == null || history.isEmpty()) {
@@ -127,33 +147,6 @@ public class RagPipeline {
     } catch (Exception ex) {
       return question;
     }
-  }
-
-  private List<RetrievalChunk> validateAndRerank(String query, List<RetrievalChunk> retrieved) {
-    List<ChunkRelevance> decisions = modelGateway.validateRetrieval(query, retrieved);
-    Map<String, ChunkRelevance> allowedDecisions = new HashMap<>();
-    Map<String, RetrievalChunk> retrievedById = new LinkedHashMap<>();
-    for (RetrievalChunk chunk : retrieved) {
-      if (chunk != null && chunk.chunkId() != null && !chunk.chunkId().isBlank()) {
-        retrievedById.putIfAbsent(chunk.chunkId(), chunk);
-      }
-    }
-    if (decisions != null) {
-      for (ChunkRelevance decision : decisions) {
-        if (decision != null && retrievedById.containsKey(decision.chunkId())) {
-          allowedDecisions.merge(decision.chunkId(), decision,
-              (left, right) -> left.score() >= right.score() ? left : right);
-        }
-      }
-    }
-    return retrievedById.values().stream()
-        .filter(chunk -> {
-          ChunkRelevance decision = allowedDecisions.get(chunk.chunkId());
-          return decision != null && decision.relevant() && decision.score() >= relevanceThreshold;
-        })
-        .sorted(Comparator.comparingDouble(
-            (RetrievalChunk chunk) -> allowedDecisions.get(chunk.chunkId()).score()).reversed())
-        .toList();
   }
 
   private RagPipelineOutcome terminal(

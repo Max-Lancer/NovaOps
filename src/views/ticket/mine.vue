@@ -1,12 +1,20 @@
 <script setup lang="ts">
-import { onActivated, onMounted, ref } from 'vue'
+import { onActivated, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import TicketMessageBadges from '@/components/ticket/TicketMessageBadges.vue'
+import { useAuthStore } from '@/store/auth'
+import { getAuthSessionVersion } from '@/utils/request/token'
+import { useTicketMessageUpdates } from './useTicketMessageUpdates'
+import { useTicketMessageSummaries } from './useTicketMessageSummaries'
 import { getMyTicketsApi } from '@/api/ticket'
 import type { TicketListItemDto, TicketPriority, TicketStatus } from '@/types/ticket'
 
 defineOptions({ name: 'MyTickets' })
 
 const router = useRouter()
+const auth = useAuthStore()
+const { summaries, loadSummaries, clearSummaries } = useTicketMessageSummaries()
+let loadVersion = 0
 const loading = ref(false)
 const tickets = ref<TicketListItemDto[]>([])
 
@@ -24,20 +32,36 @@ const priorityText: Record<TicketPriority, string> = {
   urgent: '紧急',
 }
 
-const load = async () => {
-  loading.value = true
+const load = async (background = false) => {
+  const version = ++loadVersion
+  const session = getAuthSessionVersion()
+  const isCurrent = () => version === loadVersion && session === getAuthSessionVersion()
+  if (!background) loading.value = true
   try {
     const page = await getMyTicketsApi({ page: 1, pageSize: 50 })
-    tickets.value = page.list
+    if (isCurrent()) {
+      tickets.value = page.list
+      void loadSummaries(page.list.map((item) => item.id))
+    }
   } catch {
-    tickets.value = []
+    if (isCurrent() && !background) {
+      tickets.value = []
+      clearSummaries()
+    }
   } finally {
-    loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 
 const describe = (ticket: TicketListItemDto) =>
   `${statusText[ticket.status]} · ${priorityText[ticket.priority]} · ${ticket.creatorName || '未知创建人'}`
+
+watch(() => auth.user?.id, () => {
+  tickets.value = []
+  clearSummaries()
+  void load()
+})
+useTicketMessageUpdates(() => auth.user?.id, () => { void load(true) })
 
 onMounted(() => {
   void load()
@@ -57,6 +81,7 @@ onActivated(() => {
         <template #renderItem="{ item }">
           <a-list-item>
             <a-list-item-meta :title="item.title" :description="describe(item)" />
+            <TicketMessageBadges :summary="summaries[item.id]" />
             <template #actions>
               <a-button type="link" @click="router.push(`/ops/ticket/detail/${item.id}`)">查看</a-button>
             </template>

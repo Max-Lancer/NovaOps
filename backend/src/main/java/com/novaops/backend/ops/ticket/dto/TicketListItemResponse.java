@@ -16,6 +16,7 @@ public class TicketListItemResponse {
   private String creatorName;
   private String createdAt;
   private String updatedAt;
+  private String dueDate;
   private List<String> assetIds;
 
   public String getId() {
@@ -113,6 +114,9 @@ public class TicketListItemResponse {
   public void setUpdatedAt(String updatedAt) {
     this.updatedAt = updatedAt;
   }
+
+  public String getDueDate() { return dueDate; }
+  public void setDueDate(String dueDate) { this.dueDate = dueDate; }
 
   public List<String> getAssetIds() {
     return assetIds;

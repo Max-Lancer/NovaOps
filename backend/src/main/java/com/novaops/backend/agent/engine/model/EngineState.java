@@ -4,11 +4,8 @@ import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolDescriptor;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Deque;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -22,10 +19,10 @@ public class EngineState {
   private final String goal;
   private final ToolContext ctx;
   private final List<ToolDescriptor> tools;
+  private final TicketDiagnosis diagnosis;
   private final List<StepOutcome> outcomes = new ArrayList<>();
   // 只确认当前挂起的步骤对象；重规划可复用 seq，不能继承旧确认。
-  private final Set<PlannedStep> confirmedSteps =
-      Collections.newSetFromMap(new IdentityHashMap<>());
+  private PlannedStep approvedStep;
   private final Deque<PlannedStep> remaining = new ArrayDeque<>();
 
   private int revisions;
@@ -33,9 +30,16 @@ public class EngineState {
   private PlannedStep pendingStep;
   private String pendingConfirmationId;
   private boolean planMade;
-  private boolean denialPending;
+  private PlannedStep deniedStep;
+
+  private boolean diagnosisNotePlanned;
 
   public EngineState(String taskId, String goal, ToolContext ctx, List<ToolDescriptor> tools) {
+    this(taskId, goal, ctx, tools, null);
+  }
+
+  public EngineState(String taskId, String goal, ToolContext ctx, List<ToolDescriptor> tools, TicketDiagnosis diagnosis) {
+    this.diagnosis = diagnosis;
     this.taskId = taskId;
     this.goal = goal;
     this.ctx = ctx;
@@ -56,6 +60,16 @@ public class EngineState {
 
   public List<ToolDescriptor> tools() {
     return tools;
+  }
+
+  public TicketDiagnosis diagnosis() {
+    return diagnosis;
+  }
+
+  public boolean claimDiagnosisNotePlanning() {
+    if (diagnosis == null || diagnosisNotePlanned) return false;
+    diagnosisNotePlanned = true;
+    return true;
   }
 
   public List<StepOutcome> outcomes() {
@@ -119,7 +133,7 @@ public class EngineState {
   /** 批准确认：该步获得确认标记并回到队列队首，续跑时以 confirmed=true 执行。 */
   public void confirmApproved() {
     if (pendingStep != null) {
-      confirmedSteps.add(pendingStep);
+      approvedStep = pendingStep;
       remaining.addFirst(pendingStep);
     }
     pendingStep = null;
@@ -128,24 +142,28 @@ public class EngineState {
 
   /** 拒绝确认：保留被拒步骤供引擎补记 SKIPPED 结局并触发有界重规划。 */
   public void confirmDenied() {
-    denialPending = true;
+    if (pendingStep != null) {
+      deniedStep = pendingStep;
+      pendingStep = null;
+      pendingConfirmationId = null;
+    }
   }
 
   public boolean isDenialPending() {
-    return denialPending;
+    return deniedStep != null;
   }
 
   /** 引擎读取被拒步骤并结束确认挂起。 */
   public PlannedStep takeDeniedStep() {
-    PlannedStep denied = pendingStep;
-    pendingStep = null;
-    pendingConfirmationId = null;
-    denialPending = false;
+    PlannedStep denied = deniedStep;
+    deniedStep = null;
     return denied;
   }
 
-  public boolean isConfirmed(PlannedStep step) {
-    return confirmedSteps.contains(step);
+  public boolean consumeApproval(PlannedStep step) {
+    if (approvedStep == null || approvedStep != step) return false;
+    approvedStep = null;
+    return true;
   }
 
   /** 确认令牌：UUID 全长去横线（32 位 hex，128 bit 熵），避免令牌可被猜测遍历。 */

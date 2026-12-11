@@ -6,6 +6,8 @@ import com.novaops.backend.ops.dashboard.dto.DashboardMetricsResponse;
 import com.novaops.backend.ops.dashboard.mapper.OpsDashboardMapper;
 import com.novaops.backend.ops.dashboard.model.NamedCount;
 import com.novaops.backend.ops.dashboard.model.TicketOverviewRow;
+import com.novaops.backend.ops.ticket.mapper.TicketMapper;
+import com.novaops.backend.ops.ticket.model.TicketDeadline;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -39,8 +41,11 @@ public class OpsDashboardService {
 
   private final OpsDashboardMapper dashboardMapper;
 
-  public OpsDashboardService(OpsDashboardMapper dashboardMapper) {
+  private final TicketMapper ticketMapper;
+
+  public OpsDashboardService(OpsDashboardMapper dashboardMapper, TicketMapper ticketMapper) {
     this.dashboardMapper = dashboardMapper;
+    this.ticketMapper = ticketMapper;
   }
 
   public DashboardMetricsResponse metrics(String startDate, String endDate) {
@@ -70,6 +75,11 @@ public class OpsDashboardService {
       durationHours.put(row.getName(), row.getHours() == null ? 0 : row.getHours());
     }
 
+    LocalDateTime asOf = TicketDeadline.now();
+    var deadlineQueue = new DashboardMetricsResponse.DeadlineQueue(DateTimeUtils.toIsoString(asOf),
+        ticketMapper.countTickets(null, null, null, null, null, TicketDeadline.forFilter("due-soon", asOf)),
+        ticketMapper.countTickets(null, null, null, null, null, TicketDeadline.forFilter("overdue", asOf)));
+
     return new DashboardMetricsResponse(
         new DashboardMetricsResponse.Range(DateTimeUtils.toIsoString(start), DateTimeUtils.toIsoString(end)),
         new DashboardMetricsResponse.Overview(
@@ -91,7 +101,8 @@ public class OpsDashboardService {
                 PRIORITY_LABELS.get(priority),
                 round(durationHours.getOrDefault(priority, 0.0))
             ))
-            .toList()
+            .toList(),
+        deadlineQueue
     );
   }
 

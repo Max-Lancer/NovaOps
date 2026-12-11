@@ -25,6 +25,12 @@
     <if test="endDate != null">
       and t.created_at <![CDATA[<=]]> #{endDate}
     </if>
+    <if test="deadline != null">
+      and t.status != 'done' and t.due_date <![CDATA[<]]> #{deadline.until}
+      <if test="deadline.from != null">
+        and t.due_date <![CDATA[>=]]> #{deadline.from}
+      </if>
+    </if>
   </sql>
 
   <select id="countTickets" resultType="long">
@@ -46,7 +52,10 @@
     left join sys_user cl on cl.id = t.claimant_id
     left join sys_user c on c.id = t.creator_id
     <include refid="ticketFilters" />
-    order by t.updated_at desc
+    <choose>
+      <when test="deadline != null">order by t.due_date asc, t.id asc</when>
+      <otherwise>order by t.updated_at desc, t.id desc</otherwise>
+    </choose>
     limit #{limit} offset #{offset}
   </select>
 
@@ -62,6 +71,13 @@
     left join sys_user c on c.id = t.creator_id
     where t.id = #{ticketId}
     limit 1
+  </select>
+
+  <select id="lockTicket" resultType="com.novaops.backend.ops.ticket.model.TicketRecord">
+    select id, creator_id, assignee_id, claimant_id, status
+    from biz_ticket
+    where id = #{ticketId}
+    for update
   </select>
 
   <sql id="claimQueueFilter">
@@ -141,6 +157,18 @@
     limit #{limit} offset #{offset}
   </select>
 
+  <select id="countReported" resultType="long">
+    select count(1) from biz_ticket where creator_id = #{userId}
+  </select>
+
+  <select id="queryReported" resultType="com.novaops.backend.ops.ticket.model.TicketRecord">
+    select id, title, status, priority, created_at, updated_at
+    from biz_ticket
+    where creator_id = #{userId}
+    order by updated_at desc, id desc
+    limit #{limit} offset #{offset}
+  </select>
+
   <update id="updateTicket" parameterType="com.novaops.backend.ops.ticket.model.TicketRecord">
     update biz_ticket
     set title = #{title},
@@ -163,6 +191,15 @@
     where id = #{ticket.id}
       and status = #{expectedStatus}
   </update>
+
+  <insert id="markMessageHandoff">
+    insert into biz_ticket_message_read (ticket_id, user_id, last_read_id, handoff_pending)
+    values (#{ticketId}, #{assigneeId},
+      (select coalesce(max(id), 0) from biz_ticket_message where ticket_id = #{ticketId}), true)
+    on duplicate key update
+      last_read_id = (select coalesce(max(id), 0) from biz_ticket_message where ticket_id = #{ticketId}),
+      handoff_pending = true
+  </insert>
 
   <update id="touchUpdatedAt">
     update biz_ticket

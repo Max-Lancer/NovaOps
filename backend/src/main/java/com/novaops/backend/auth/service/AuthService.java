@@ -217,6 +217,7 @@ public class AuthService {
       new PermissionOption("asset:view", "访问资产", "资产"),
       new PermissionOption("asset:create", "新增资产", "资产"),
       new PermissionOption("asset:edit", "编辑资产", "资产"),
+      new PermissionOption("asset:inspect", "执行资产巡检", "资产"),
       new PermissionOption("asset:claim", "领用与接收资产", "资产"),
       new PermissionOption("asset:scrap", "报废资产", "资产"),
       new PermissionOption("kb:view", "访问知识库", "知识库"),
@@ -345,8 +346,12 @@ public class AuthService {
   }
 
   /** 校验当前会话是否持有权限码，供无法用注解表达的场景（如工单按动作细分） */
+  public boolean hasPermission(CurrentSession session, String code) {
+    return authMapper.listPermissions(session.getUserId()).contains(code);
+  }
+
   public void requirePermission(CurrentSession session, String code) {
-    if (!authMapper.listPermissions(session.getUserId()).contains(code)) {
+    if (!hasPermission(session, code)) {
       throw new BusinessException(403, "无权限执行该操作");
     }
   }
