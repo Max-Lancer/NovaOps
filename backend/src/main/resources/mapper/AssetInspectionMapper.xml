@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.novaops.backend.ops.asset.mapper.AssetInspectionMapper">
+  <sql id="inspectionRows">
+    select i.id, i.title, i.status, creator.display_name as creator_name, i.created_at,
+           operator.display_name as operator_name, i.completed_at,
+           t.id as ticket_id, t.creator_id as ticket_creator_id, t.assignee_id as ticket_assignee_id,
+           t.status as ticket_status
+    from biz_asset_inspection i
+    join sys_user creator on creator.id = i.created_by
+    left join sys_user operator on operator.id = i.completed_by
+    left join biz_ticket t on t.id = i.ticket_id
+  </sql>
+
+  <select id="count" resultType="long">
+    select count(*) from biz_asset_inspection where asset_id = #{assetId}
+  </select>
+
+  <select id="list" resultType="com.novaops.backend.ops.asset.model.AssetInspectionRecord">
+    <include refid="inspectionRows" />
+    where i.asset_id = #{assetId}
+    order by i.created_at desc, i.id desc
+    limit #{limit} offset #{offset}
+  </select>
+
+  <select id="find" resultType="com.novaops.backend.ops.asset.model.AssetInspectionRecord">
+    <include refid="inspectionRows" />
+    where i.asset_id = #{assetId} and i.id = #{inspectionId}
+  </select>
+
+  <select id="items" resultType="com.novaops.backend.ops.asset.model.AssetInspectionItem">
+    select item_no, name, result, note
+    from biz_asset_inspection_item
+    where inspection_id = #{inspectionId}
+    order by item_no
+  </select>
+
+  <insert id="insert">
+    insert into biz_asset_inspection (id, asset_id, title, status, created_by, created_at)
+    values (#{id}, #{assetId}, #{title}, 'pending', #{createdBy}, #{at})
+  </insert>
+
+  <insert id="insertItems">
+    insert into biz_asset_inspection_item (inspection_id, item_no, name) values
+    <foreach collection="items" item="item" separator=",">
+      (#{inspectionId}, #{item.itemNo}, #{item.name})
+    </foreach>
+  </insert>
+
+  <update id="setResult">
+    update biz_asset_inspection_item set result = #{result}, note = #{note,jdbcType=VARCHAR}
+    where inspection_id = #{inspectionId} and item_no = #{itemNo}
+  </update>
+
+  <update id="attachTicket">
+    update biz_asset_inspection set ticket_id = #{ticketId}
+    where id = #{inspectionId} and status = 'abnormal' and ticket_id is null
+  </update>
+
+  <update id="complete">
+    update biz_asset_inspection
+    set status = #{status}, completed_by = #{completedBy}, completed_at = #{at}
+    where id = #{inspectionId} and status = 'pending'
+  </update>
+</mapper>

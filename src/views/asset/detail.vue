@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import dayjs from 'dayjs'
+import AssetInspectionPanel from '@/components/asset/AssetInspectionPanel.vue'
+import { useAuthStore } from '@/store/auth'
 import { message } from 'ant-design-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { assetActionApi, getAssetDetailApi } from '@/api/asset'
@@ -12,6 +14,8 @@ defineOptions({
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
+const showInspections = ref(false)
 const loading = ref(false)
 const actionLoading = ref(false)
 const detail = ref<AssetDetailDto | null>(null)
@@ -29,16 +33,20 @@ const statusColorMap: Record<AssetStatus, string> = {
 }
 
 const assetId = computed(() => String(route.params.id || ''))
+let detailRequest = 0
 
 const loadDetail = async () => {
   if (!assetId.value) {
     return
   }
+  const id = assetId.value
+  const request = ++detailRequest
   loading.value = true
   try {
-    detail.value = await getAssetDetailApi(assetId.value)
+    const response = await getAssetDetailApi(id)
+    if (request === detailRequest && assetId.value === id) detail.value = response
   } finally {
-    loading.value = false
+    if (request === detailRequest) loading.value = false
   }
 }
 
@@ -59,9 +67,11 @@ const doAction = async (action: 'receive' | 'scrap') => {
 watch(
   () => route.params.id,
   () => {
+    showInspections.value = false
     void loadDetail()
   }
 )
+watch(() => auth.user?.id, () => { showInspections.value = false })
 
 onMounted(() => {
   void loadDetail()
@@ -79,6 +89,12 @@ onMounted(() => {
       </template>
       <template #extra>
         <a-space>
+          <a-button
+            v-if="detail?.id === assetId" size="small" :aria-expanded="showInspections"
+            @click="showInspections = !showInspections"
+          >
+            {{ showInspections ? '收起巡检' : '资产巡检' }}
+          </a-button>
           <Permission code="asset:claim">
             <a-button
               size="small"
@@ -121,6 +137,11 @@ onMounted(() => {
         <a-descriptions-item label="备注" :span="2">{{ detail?.remark || '-' }}</a-descriptions-item>
       </a-descriptions>
     </a-card>
+
+    <AssetInspectionPanel
+      v-if="showInspections && detail && detail.id === assetId && auth.user"
+      :key="detail.id + ':' + auth.user.id" :asset="detail" @ticket-created="loadDetail"
+    />
 
     <a-card title="关联工单" :bordered="false">
       <a-table
