@@ -30,6 +30,7 @@ export interface DashboardMetricsDto {
   trend: DashboardTrendDto
   categories: DashboardCategoryItemDto[]
   durations: DashboardDurationItemDto[]
+  deadlineQueue?: { asOf: string; dueSoon: number; overdue: number }
 }
 
 export interface DashboardMetricsQueryDto {

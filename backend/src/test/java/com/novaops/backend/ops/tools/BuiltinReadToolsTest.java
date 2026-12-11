@@ -1,6 +1,7 @@
 package com.novaops.backend.ops.tools;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -8,9 +9,13 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.novaops.backend.agent.engine.ToolContext;
+import com.novaops.backend.agent.model.ChunkRelevance;
+import com.novaops.backend.agent.service.AgentModelGateway;
+import com.novaops.backend.agent.service.RagEvidenceSelector;
 import com.novaops.backend.agent.tools.KbReadTools;
 import com.novaops.backend.agent.engine.ToolResult;
 import com.novaops.backend.ops.asset.dto.AssetListItemResponse;
@@ -155,7 +160,8 @@ class BuiltinReadToolsTest {
   @Test
   void kbSearchRequiresQueryAndShapesChunks() {
     KbRetrievalService retrieval = mock(KbRetrievalService.class);
-    var tool = new KbReadTools.KbSearchTool(retrieval, 0.55);
+    var selector = mock(RagEvidenceSelector.class);
+    var tool = new KbReadTools.KbSearchTool(retrieval, selector, 0.55);
 
     assertEquals(ToolResult.Status.FAILED, tool.execute(CTX, Map.of(), false).status());
     verify(retrieval, never()).retrieve(anyString(), org.mockito.ArgumentMatchers.anyInt(),
@@ -168,7 +174,8 @@ class BuiltinReadToolsTest {
     assertEquals(ToolResult.Status.OK, result.status());
     String payload = result.payload().toString();
     assertTrue(payload.contains("chunk-1"));
-    assertTrue(payload.contains("…(片段截断)"));
+    assertTrue(payload.contains("c".repeat(500)));
+    verifyNoInteractions(selector);
   }
 
   @Test
@@ -176,9 +183,73 @@ class BuiltinReadToolsTest {
     KbRetrievalService retrieval = mock(KbRetrievalService.class);
     when(retrieval.retrieve(anyString(), org.mockito.ArgumentMatchers.anyInt(),
         org.mockito.ArgumentMatchers.anyDouble())).thenReturn(new RetrievalResult(List.of()));
-    var tool = new KbReadTools.KbSearchTool(retrieval, 0.55);
+    var tool = new KbReadTools.KbSearchTool(retrieval, mock(RagEvidenceSelector.class), 0.55);
 
     assertEquals(ToolResult.Status.EMPTY, tool.execute(CTX, Map.of("query", "vpn"), false).status());
+  }
+
+  @Test
+  void diagnosisPersistsCanonicalChunksOnlyWhenRelevant() {
+    var retrieval = mock(KbRetrievalService.class);
+    var gateway = mock(AgentModelGateway.class);
+    var selector = new RagEvidenceSelector(gateway, 0.5);
+    var tool = new KbReadTools.KbSearchTool(retrieval, selector, 0.55);
+    var ctx = new ToolContext("u-1", "tester", Set.of("kb:view"), true);
+    var args = Map.<String, Object>of("query", "远程接入 E806", "topK", 3);
+    String fullText = "核对网关证书有效期。".repeat(80);
+    var candidates = List.of(
+        new RetrievalChunk("unrelated", "printer", "打印机手册", "更换硒鼓", 0.97),
+        new RetrievalChunk("weak", "general", "网络手册", "检查电源", 0.92),
+        new RetrievalChunk("accepted", "vpn", "VPN 手册", fullText, 0.7));
+    when(retrieval.retrieve("远程接入 E806", 3, 0.55)).thenReturn(new RetrievalResult(candidates));
+    when(gateway.validateRetrieval("远程接入 E806", candidates)).thenReturn(List.of(
+        new ChunkRelevance("unrelated", false, 0.99, ""),
+        new ChunkRelevance("weak", true, 0.49, ""),
+        new ChunkRelevance("accepted", true, 0.9, ""),
+        new ChunkRelevance("fabricated", true, 1, "")));
+
+    ToolResult result = tool.execute(ctx, args, false);
+
+    assertEquals(ToolResult.Status.OK, result.status());
+    String payload = result.payload().toString();
+    assertTrue(payload.startsWith("{chunks=[{index=1, chunkId=accepted"));
+    assertTrue(payload.contains("documentId=vpn"));
+    assertTrue(payload.contains(fullText));
+    assertFalse(payload.contains("unrelated"));
+    assertFalse(payload.contains("weak"));
+    assertFalse(payload.contains("fabricated"));
+  }
+
+  @Test
+  void diagnosisDistinguishesInsufficientEvidenceFromDependencyFailure() {
+    var retrieval = mock(KbRetrievalService.class);
+    var gateway = mock(AgentModelGateway.class);
+    var tool = new KbReadTools.KbSearchTool(retrieval, new RagEvidenceSelector(gateway, 0.5), 0.55);
+    var ctx = new ToolContext("u-1", "tester", Set.of("kb:view"), true);
+    var args = Map.<String, Object>of("query", "E806", "topK", 3);
+    var candidates = List.of(new RetrievalChunk("c", "d", "无关文档", "无关内容", 0.9));
+    when(retrieval.retrieve("E806", 3, 0.55)).thenReturn(new RetrievalResult(List.of()));
+
+    ToolResult empty = tool.execute(ctx, args, false);
+    assertEquals(ToolResult.Status.EMPTY, empty.status());
+    assertEquals("知识库中没有与查询相关的内容", empty.message());
+    verifyNoInteractions(gateway);
+
+    when(retrieval.retrieve("E806", 3, 0.55)).thenReturn(new RetrievalResult(candidates));
+    when(gateway.validateRetrieval("E806", candidates))
+        .thenReturn(List.of(new ChunkRelevance("c", false, 0.9, "")))
+        .thenThrow(new IllegalStateException("internal-model-endpoint"));
+    ToolResult filtered = tool.execute(ctx, args, false);
+    assertEquals(ToolResult.Status.EMPTY, filtered.status());
+    assertEquals("检索到的资料没有通过相关性校验", filtered.message());
+    ToolResult modelFailure = tool.execute(ctx, args, false);
+    assertEquals(ToolResult.Status.FAILED, modelFailure.status());
+    assertEquals("知识库相关性校验服务暂不可用", modelFailure.message());
+
+    when(retrieval.retrieve("E806", 3, 0.55)).thenThrow(new IllegalStateException("internal-vector-endpoint"));
+    ToolResult retrievalFailure = tool.execute(ctx, args, false);
+    assertEquals(ToolResult.Status.FAILED, retrievalFailure.status());
+    assertEquals("知识库检索服务暂不可用", retrievalFailure.message());
   }
 
   @Test

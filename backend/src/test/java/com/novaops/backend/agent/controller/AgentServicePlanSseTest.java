@@ -28,6 +28,7 @@ import com.novaops.backend.agent.service.AgentModelGateway;
 import com.novaops.backend.agent.service.AgentService;
 import com.novaops.backend.agent.service.AgentWorkflowOrchestrator;
 import com.novaops.backend.agent.service.RagAuditSettings;
+import com.novaops.backend.agent.service.RagEvidenceSelector;
 import com.novaops.backend.agent.service.RagPipeline;
 import com.novaops.backend.common.security.CurrentSession;
 import com.novaops.backend.common.security.RequestContext;
@@ -189,8 +190,9 @@ class AgentServicePlanSseTest {
   }
 
   private static RagAuditSettings auditSettings() {
+    var gateway = mock(AgentModelGateway.class);
     var pipeline = new RagPipeline(
-        mock(KbRetrievalService.class), mock(AgentModelGateway.class), 5, 0.55, 0.5, true);
+        mock(KbRetrievalService.class), gateway, 5, 0.55, new RagEvidenceSelector(gateway, 0.5), true);
     var chat = new OpenAiChatProperties();
     chat.getOptions().setModel("qa-chat");
     var embedding = new OpenAiEmbeddingProperties();

@@ -7,8 +7,10 @@ public record DashboardMetricsResponse(
     Overview overview,
     Trend trend,
     List<Category> categories,
-    List<DurationItem> durations
+    List<DurationItem> durations,
+    DeadlineQueue deadlineQueue
 ) {
+  public record DeadlineQueue(String asOf, long dueSoon, long overdue) {}
   public record Range(String startDate, String endDate) {}
 
   public record Overview(long ticketTotal, double doneRate, double avgHandleHours, double urgentRate) {}

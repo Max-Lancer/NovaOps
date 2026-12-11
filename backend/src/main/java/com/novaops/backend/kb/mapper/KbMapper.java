@@ -1,4 +1,5 @@
 package com.novaops.backend.kb.mapper;
+import com.novaops.backend.kb.dto.CurrentKbChunk;
 import com.novaops.backend.kb.model.KbChunkRecord; import com.novaops.backend.kb.model.KbDocumentRecord; import java.util.List; import org.apache.ibatis.annotations.Param;
 public interface KbMapper {
   void insertDocument(KbDocumentRecord document); KbDocumentRecord findDocument(@Param("id") String id);
@@ -12,6 +13,8 @@ public interface KbMapper {
   void updateTitle(@Param("id") String id, @Param("title") String title);
   /** 原地替换源文件时更新文件元信息与内容摘要，不触碰分块与状态。 */
   void updateFileMeta(@Param("id") String id, @Param("fileName") String fileName, @Param("fileType") String fileType, @Param("fileSize") long fileSize, @Param("storagePath") String storagePath, @Param("contentHash") String contentHash);
+  List<KbDocumentRecord> findByCurrentTitle(@Param("title") String title);
+  List<CurrentKbChunk> findCurrentChunks(@Param("chunkIds") List<String> chunkIds);
   void insertChunks(@Param("records") List<KbChunkRecord> records);
   List<KbChunkRecord> listChunks(@Param("documentId") String documentId); void deleteChunks(@Param("documentId") String documentId); void softDeleteDocument(@Param("id") String id);
 }

@@ -2,6 +2,7 @@ package com.novaops.backend.agent.task;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -40,14 +41,23 @@ import com.novaops.backend.agent.task.mapper.AgentTaskMapper;
 import com.novaops.backend.agent.task.model.AgentAuditRecord;
 import com.novaops.backend.agent.task.model.AgentTaskRecord;
 import com.novaops.backend.agent.task.model.AgentTaskStepRecord;
+import com.novaops.backend.agent.task.model.AgentTaskEvidenceRecord;
 import com.novaops.backend.auth.dto.MenuDataResponse;
 import com.novaops.backend.auth.service.AuthService;
 import com.novaops.backend.common.exception.BusinessException;
 import com.novaops.backend.common.security.CurrentSession;
+import com.novaops.backend.ops.ticket.dto.TicketDetailResponse;
+import com.novaops.backend.ops.ticket.service.TicketService;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -74,6 +84,9 @@ class AgentTaskServiceTest {
   @Mock
   private AgentAuditMapper auditMapper;
 
+  @Mock
+  private TicketService ticketService;
+
   private AgentTaskService service;
   private final CurrentSession session = new CurrentSession("user-1", "alice", "Alice");
 
@@ -82,11 +95,60 @@ class AgentTaskServiceTest {
     //直接执行器：引擎在 create 调用线程内同步跑完，便于断言
     service = new AgentTaskService(
         engine, toolRegistry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), Runnable::run);
+        new ObjectMapper(), ticketService, Runnable::run);
     MenuDataResponse menu = new MenuDataResponse();
     menu.setPermissions(List.of("agent:task"));
     lenient().when(authService.menu(any())).thenReturn(menu);
     lenient().when(toolRegistry.toolsFor(any())).thenReturn(List.of());
+  }
+
+  @Test
+  void diagnosisQueryIncludesDescriptionTokensAndHandlesBlankDescription() {
+    assertEquals("远程接入失败 VPN 客户端 E806 R-210",
+        AgentTaskService.diagnosisQuery(" 远程接入失败 ", "\n VPN 客户端\u3000E806\tR-210 "));
+    assertEquals("远程接入失败", AgentTaskService.diagnosisQuery(" 远程接入失败 ", "\r\n "));
+    assertEquals("远程接入失败", AgentTaskService.diagnosisQuery("远程接入失败", null));
+  }
+
+  @Test
+  void diagnosisQueryBoundsTitleAndDescriptionWithoutSplittingCharacters() {
+    String title = "网".repeat(199) + "😀";
+    String description = "接".repeat(799) + "😀";
+    assertEquals(title + " " + description,
+        AgentTaskService.diagnosisQuery(title + "忽略", description + "忽略"));
+  }
+
+  @Test
+  void onlyDiagnosisEnablesEvidenceValidationAndPlansTheDescriptionQuery() {
+    var permissions = Set.of("agent:task", "ticket:view", "kb:view");
+    var menu = new MenuDataResponse();
+    menu.setPermissions(List.copyOf(permissions));
+    when(authService.menu(session)).thenReturn(menu);
+    when(toolRegistry.toolsFor(permissions)).thenReturn(List.of(
+        new ToolDescriptor("ticket.detail", "工单详情", "", "ticket:view", AgentToolCategory.READ, Map.of()),
+        new ToolDescriptor("kb.search", "知识库检索", "", "kb:view", AgentToolCategory.READ, Map.of())));
+    var ticket = new TicketDetailResponse();
+    ticket.setTitle("远程接入失败");
+    ticket.setDescription("VPN 客户端出现 E806");
+    when(ticketService.detail(session, "T-A")).thenReturn(ticket);
+
+    var diagnosis = service.createDiagnosis(session, "T-A");
+    var generic = service.create(session, "搜索手册");
+
+    var diagnosisState = service.sessionIfPresent((String) diagnosis.get("taskId")).state();
+    var genericState = service.sessionIfPresent((String) generic.get("taskId")).state();
+    assertTrue(diagnosisState.ctx().requireRelevantKnowledge());
+    assertTrue(diagnosisState.diagnosis().reads().stream().anyMatch(step -> "kb.search".equals(step.tool())
+        && Map.of("query", "远程接入失败 VPN 客户端出现 E806", "topK", 3).equals(step.args())));
+    assertFalse(genericState.ctx().requireRelevantKnowledge());
+  }
+
+  @Test
+  void diagnosisDoesNotCreateATaskWhenTicketAccessIsDenied() {
+    when(ticketService.detail(session, "foreign-ticket"))
+        .thenThrow(new BusinessException(403, "无权访问"));
+    assertThrows(BusinessException.class, () -> service.createDiagnosis(session, "foreign-ticket"));
+    verify(taskMapper, never()).insertTask(any());
   }
 
   @Test
@@ -105,6 +167,41 @@ class AgentTaskServiceTest {
     assertEquals(1, history.size());
     assertEquals("error", history.get(0).type());
     assertEquals("任务执行异常，请重新发起", history.get(0).payload().get("message"));
+  }
+
+  @Test
+  void persistsFullEvidenceAndRejectsUnboundReportCitation() {
+    ArgumentCaptor<AgentTaskEvidenceRecord> saved = ArgumentCaptor.forClass(AgentTaskEvidenceRecord.class);
+    java.util.concurrent.atomic.AtomicReference<AgentTaskEvidenceRecord> stored =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    doAnswer(invocation -> {
+      stored.set(invocation.getArgument(0));
+      return null;
+    }).when(taskMapper).insertEvidence(any(AgentTaskEvidenceRecord.class));
+    when(taskMapper.listEvidence(anyString())).thenAnswer(invocation -> List.of(stored.get()));
+    doAnswer(invocation -> {
+      EngineState state = invocation.getArgument(0);
+      EngineListener listener = invocation.getArgument(1);
+      listener.onEvent(EngineEvent.of("evidence", 1, Map.of(
+          "id", state.taskId() + ":1", "tool", "kb.search",
+          "observation", "{\"chunks\":[{\"chunkId\":\"chunk-A\",\"content\":\"" + "x".repeat(5000) + "\"}]}",
+          "confirmed", false)));
+      listener.onEvent(EngineEvent.of("result", 0, Map.of("summary", "错误引用[证据:other:1#chunk-A]")));
+      return null;
+    }).when(engine).run(any(EngineState.class), any(EngineListener.class));
+
+    String taskId = (String) service.create(session, "核对 VPN 手册").get("taskId");
+
+    verify(taskMapper).insertEvidence(saved.capture());
+    assertEquals(taskId + ":1", saved.getValue().getId());
+    assertTrue(saved.getValue().getObservationJson().contains("x".repeat(5000)));
+    verify(taskMapper).finishTask(eq(taskId), eq("DONE"),
+        eq("任务已结束，但自动报告的证据引用未通过校验。请查看执行过程和原始证据。"), isNull());
+    ArgumentCaptor<AgentTaskStepRecord> reportStep = ArgumentCaptor.forClass(AgentTaskStepRecord.class);
+    verify(taskMapper).insertStep(reportStep.capture());
+    assertEquals("FAILED", reportStep.getValue().getStatus());
+    assertEquals(1, service.sessionIfPresent(taskId).historySnapshot().size(),
+        "完整证据不应进入 SSE 历史");
   }
 
   @Test
@@ -133,7 +230,7 @@ class AgentTaskServiceTest {
     };
     AgentTaskService rejectingService = new AgentTaskService(
         engine, toolRegistry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), rejectingExecutor);
+        new ObjectMapper(), ticketService, rejectingExecutor);
 
     assertThrows(BusinessException.class, () -> rejectingService.create(session, "巡检"));
 
@@ -212,13 +309,76 @@ class AgentTaskServiceTest {
 
   /** 真实引擎 + 挂起写工具的服务：任务创建后停在等待确认状态。 */
   private AgentTaskService pausedService() {
+    return pausedService(Runnable::run);
+  }
+
+  private AgentTaskService pausedService(Executor executor) {
     ToolRegistry registry = new ToolRegistry(List.of(new PausingWriteTool()));
     AgentTaskEngine realEngine = new AgentTaskEngine(
         registry, new PausePlanGateway(), new EngineConfig(10, 2, 2000, 20, 1),
         Runnable::run, new ObjectMapper());
     return new AgentTaskService(
         realEngine, registry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), Runnable::run);
+        new ObjectMapper(), ticketService, executor);
+  }
+
+  @Test
+  void rejectionConsumesConfirmationBeforeQueuedResume() {
+    var queue = new ArrayDeque<Runnable>();
+    var service = pausedService(queue::add);
+    String id = (String) service.create(session, "挂起任务").get("taskId");
+    queue.remove().run();
+    var live = service.sessionIfPresent(id);
+    String confirmation = live.state().pendingConfirmationId();
+    assertNotNull(confirmation);
+    service.confirm(session, id, confirmation, false);
+    assertThrows(BusinessException.class, () -> service.confirm(session, id, confirmation, true));
+    assertThrows(BusinessException.class, () -> service.confirm(session, id, confirmation, false));
+    assertEquals(1, queue.size());
+    queue.remove().run();
+    assertTrue(live.isTerminal());
+    assertEquals(StepOutcome.SKIPPED, live.state().outcomes().get(0).status());
+  }
+
+  @Test
+  void concurrentConfirmationConsumesTheTokenOnlyOnce() throws Exception {
+    AgentTaskService suspended = pausedService();
+    String taskId = (String) suspended.create(session, "挂起任务").get("taskId");
+    String confirmation = suspended.sessionIfPresent(taskId).state().pendingConfirmationId();
+    var start = new CountDownLatch(1);
+    var executor = Executors.newFixedThreadPool(2);
+    java.util.concurrent.Callable<Boolean> confirm = () -> {
+      start.await();
+      try {
+        suspended.confirm(session, taskId, confirmation, true);
+        return true;
+      } catch (BusinessException ex) {
+        return false;
+      }
+    };
+    try {
+      var first = executor.submit(confirm);
+      var second = executor.submit(confirm);
+      start.countDown();
+      assertTrue(first.get(5, TimeUnit.SECONDS) ^ second.get(5, TimeUnit.SECONDS));
+      verify(taskMapper).updateTaskStatus(taskId, "RUNNING");
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void cancellationClosesTheStreamAndCannotBeFollowedByAConfirmation() {
+    AgentTaskService suspended = pausedService();
+    String taskId = (String) suspended.create(session, "挂起任务").get("taskId");
+    var live = suspended.sessionIfPresent(taskId);
+    String confirmation = live.state().pendingConfirmationId();
+
+    suspended.cancel(session, taskId);
+    assertThrows(BusinessException.class, () -> suspended.confirm(session, taskId, confirmation, true));
+    assertTrue(live.isTerminal());
+    verify(taskMapper).finishTask(taskId, "CANCELLED", null, "用户取消任务");
+    verify(taskMapper, never()).updateTaskStatus(taskId, "RUNNING");
   }
 
   @Test
@@ -299,7 +459,7 @@ class AgentTaskServiceTest {
         Runnable::run, new ObjectMapper());
     AgentTaskService service2 = new AgentTaskService(
         realEngine, registry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), Runnable::run);
+        new ObjectMapper(), ticketService, Runnable::run);
 
     service2.create(session, "带时间戳任务");
 

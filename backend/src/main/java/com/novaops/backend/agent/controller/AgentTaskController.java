@@ -36,6 +36,15 @@ public class AgentTaskController {
     return ApiResponse.success(taskService.create(RequestContext.getRequired(), request.goal()));
   }
 
+  @PostMapping("/diagnosis")
+  @RequirePermission("agent:task")
+  public ApiResponse<Map<String, Object>> createDiagnosis(@Valid @RequestBody DiagnosisRequest request) {
+    return ApiResponse.success(taskService.createDiagnosis(RequestContext.getRequired(), request.ticketId().trim()));
+  }
+
+  public record DiagnosisRequest(
+      @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max = 80) String ticketId) {}
+
   @PostMapping(value = "/{id}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
   @RequirePermission("agent:task")
   public SseEmitter stream(@PathVariable("id") String id) {
@@ -67,6 +76,12 @@ public class AgentTaskController {
   @RequirePermission("agent:task")
   public ApiResponse<Object> audits(@PathVariable("id") String id) {
     return ApiResponse.success(taskService.audits(RequestContext.getRequired(), id));
+  }
+
+  @GetMapping("/{id}/evidence")
+  @RequirePermission("agent:task")
+  public ApiResponse<Object> evidence(@PathVariable("id") String id) {
+    return ApiResponse.success(taskService.evidence(RequestContext.getRequired(), id));
   }
 
   @GetMapping("/stats")

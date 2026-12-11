@@ -118,7 +118,7 @@ public class QdrantVectorGateway {
     return search(query, topK, minScore, "");
   }
 
-  public List<RetrievalChunk> search(String query, int topK, double minScore, String documentFilter) {
+  public List<RetrievalChunk> search(String query, int topK, double minScore, String documentId) {
     float[] vector = embeddingModel.embed(query);
     ensureCollection(vector.length);
     Map<String, Object> request = new HashMap<>();
@@ -126,9 +126,9 @@ public class QdrantVectorGateway {
     request.put("limit", topK);
     request.put("score_threshold", minScore);
     request.put("with_payload", true);
-    if (StringUtils.hasText(documentFilter)) {
+    if (StringUtils.hasText(documentId)) {
       request.put("filter", Map.of("must", List.of(
-          Map.of("key", "documentName", "match", Map.of("value", documentFilter)))));
+          Map.of("key", "documentId", "match", Map.of("value", documentId)))));
     }
     JsonNode root = client.post()
         .uri("/collections/{collection}/points/search", properties.getQdrantCollection())

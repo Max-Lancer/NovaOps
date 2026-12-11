@@ -4,6 +4,7 @@ import com.novaops.backend.ops.ticket.model.TicketAssetRelationRecord;
 import com.novaops.backend.ops.ticket.model.TicketAttachmentRecord;
 import com.novaops.backend.ops.ticket.model.TicketCommentRecord;
 import com.novaops.backend.ops.ticket.model.TicketRecord;
+import com.novaops.backend.ops.ticket.model.TicketDeadline;
 import com.novaops.backend.ops.ticket.model.TicketTimelineRecord;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -16,7 +17,8 @@ public interface TicketMapper {
       @Param("priority") String priority,
       @Param("keyword") String keyword,
       @Param("startDate") LocalDateTime startDate,
-      @Param("endDate") LocalDateTime endDate
+      @Param("endDate") LocalDateTime endDate,
+      @Param("deadline") TicketDeadline deadline
   );
 
   List<TicketRecord> queryTickets(
@@ -25,11 +27,15 @@ public interface TicketMapper {
       @Param("keyword") String keyword,
       @Param("startDate") LocalDateTime startDate,
       @Param("endDate") LocalDateTime endDate,
+      @Param("deadline") TicketDeadline deadline,
       @Param("offset") long offset,
       @Param("limit") long limit
   );
 
   TicketRecord findTicket(@Param("ticketId") String ticketId);
+
+  /** 在事务内读取工单状态与参与人，并与发送消息及状态流转串行。 */
+  TicketRecord lockTicket(@Param("ticketId") String ticketId);
 
   long countClaimQueue(@Param("userId") String userId);
 
@@ -47,6 +53,11 @@ public interface TicketMapper {
       @Param("limit") long limit
   );
 
+  long countReported(@Param("userId") String userId);
+
+  List<TicketRecord> queryReported(
+      @Param("userId") String userId, @Param("offset") long offset, @Param("limit") long limit);
+
   void insertTicket(TicketRecord record);
 
   /** 只改标题、描述、优先级和截止时间，不回写状态与负责人。 */
@@ -56,6 +67,8 @@ public interface TicketMapper {
    * 按预期状态做条件更新。影响行数为 0 表示状态已被别人改掉。
    */
   int transitionTicket(@Param("ticket") TicketRecord ticket, @Param("expectedStatus") String expectedStatus);
+
+  void markMessageHandoff(@Param("ticketId") String ticketId, @Param("assigneeId") String assigneeId);
 
   int touchUpdatedAt(@Param("ticketId") String ticketId, @Param("updatedAt") LocalDateTime updatedAt);
 

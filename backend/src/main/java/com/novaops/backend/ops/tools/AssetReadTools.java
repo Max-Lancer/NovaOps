@@ -25,6 +25,40 @@ public final class AssetReadTools {
   }
 
   @Component
+  @AgentTool(name = "asset.detail", title = "查看关联资产", description = "按资产 ID 查看资产基本信息",
+      permission = "asset:view")
+  public static class AssetDetailTool implements AgentToolExecutor {
+    private final AssetService assetService;
+
+    public AssetDetailTool(AssetService assetService) {
+      this.assetService = assetService;
+    }
+
+    @Override
+    public ToolResult execute(ToolContext ctx, Map<String, Object> args, boolean confirmed) {
+      try {
+        String id = ToolArgs.requireString(args, "assetId");
+        var asset = assetService.detail(new CurrentSession(ctx.userId(), ctx.username(), ctx.username()), id);
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("id", asset.getId());
+        evidence.put("assetNo", asset.getAssetNo());
+        evidence.put("name", asset.getName());
+        evidence.put("status", asset.getStatus());
+        evidence.put("type", asset.getType());
+        evidence.put("location", asset.getLocation());
+        return ToolResult.ok(evidence);
+      } catch (IllegalArgumentException | BusinessException ex) {
+        return ToolResult.failed(ex.getMessage());
+      }
+    }
+
+    @Override
+    public ToolSchema inputSchema() {
+      return ToolSchema.object().string("assetId", "工单关联资产 ID", true);
+    }
+  }
+
+  @Component
   @AgentTool(name = "asset.search", title = "检索资产", description = "按关键词、类型或状态检索资产清单",
       permission = "asset:view")
   public static class AssetSearchTool implements AgentToolExecutor {

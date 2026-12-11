@@ -1,11 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { advanceAuthSession } from '@/utils/request/token'
 import { streamSse } from './sse'
 
-vi.mock('@/utils/request/token', () => ({ getAccessToken: () => 'test-token' }))
+const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }))
+vi.mock('@/store/auth', () => ({ useAuthStore: () => ({ refresh }) }))
+vi.mock('@/store', () => ({ pinia: {} }))
+
+vi.mock(import('@/utils/request/token'), async (importOriginal) => ({
+  ...await importOriginal(),
+  getAccessToken: () => 'test-token',
+}))
 
 describe('streamSse', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+    refresh.mockReset()
   })
 
   it('forwards route and original evidence events', async () => {
@@ -98,5 +107,38 @@ describe('streamSse', () => {
     expect(events[2]?.[1]).toEqual({ confirmationId: 'confirm-123', tool: 'ticket.transfer' })
     expect(warnSpy).toHaveBeenCalledWith('[sse] unknown event:', 'heartbeat')
     warnSpy.mockRestore()
+  })
+
+  it('refreshes once when a stream request returns a JSON business 401', async () => {
+    refresh.mockResolvedValue(undefined)
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 401, message: 'token 无效' }), {
+        headers: { 'Content-Type': 'application/json' },
+      }))
+      .mockResolvedValueOnce(new Response('event: ready\ndata: {}\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }))
+    vi.stubGlobal('fetch', fetch)
+    const onEvent = vi.fn()
+
+    await streamSse('/tickets/message-events', {}, onEvent, new AbortController().signal, true, {
+      events: ['ready'], serviceName: '工单消息',
+    })
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(onEvent).toHaveBeenCalledWith('ready', {})
+  })
+
+  it('does not retry an old 401 stream using the next session', async () => {
+    let resolveFetch!: (response: Response) => void
+    const fetch = vi.fn().mockReturnValue(new Promise((resolve) => { resolveFetch = resolve }))
+    vi.stubGlobal('fetch', fetch)
+    const request = streamSse('/agent/tasks/old/stream', {}, vi.fn(), new AbortController().signal)
+    advanceAuthSession()
+    resolveFetch(new Response(null, { status: 401 }))
+
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 })

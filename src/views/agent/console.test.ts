@@ -1,7 +1,10 @@
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { cancelTaskApi, confirmTaskApi, createTaskApi, createTicketDiagnosisApi, getTaskApi, listTasksApi, streamTaskEvents } from '@/api/agentTask'
+import { advanceAuthSession } from '@/utils/request/token'
 import AgentConsole from './console.vue'
 
 type EventHandler = (event: string, data: Record<string, unknown>) => void
@@ -11,6 +14,7 @@ const confirmCalls: Array<{ id: string; confirmationId: string; approved: boolea
 
 vi.mock('@/api/agentTask', () => ({
   createTaskApi: vi.fn().mockResolvedValue({ taskId: 'task-1' }),
+  createTicketDiagnosisApi: vi.fn().mockResolvedValue({ taskId: 'task-diagnosis' }),
   confirmTaskApi: vi.fn().mockImplementation(async (id: string, confirmationId: string, approved: boolean) => {
     confirmCalls.push({ id, confirmationId, approved })
     return { approved }
@@ -18,6 +22,7 @@ vi.mock('@/api/agentTask', () => ({
   cancelTaskApi: vi.fn(),
   getTaskApi: vi.fn(),
   getTaskAuditsApi: vi.fn().mockResolvedValue([]),
+  getTaskEvidenceApi: vi.fn().mockResolvedValue([]),
   getTaskStatsApi: vi.fn().mockResolvedValue({
     total: 4,
     byStatus: { DONE: 2, FAILED: 1, RUNNING: 1 },
@@ -62,7 +67,7 @@ const stubs = {
   'a-alert': { template: '<div class="alert-stub"><slot name="message" />{{ message }}</div>', props: ['message'] },
   'a-modal': {
     props: ['open'],
-    template: '<div class="modal-stub" v-if="open"><slot /><button class="modal-ok" @click="$emit(\'ok\')">确认</button><button class="modal-cancel" @click="$emit(\'cancel\')">拒绝</button></div>',
+    template: '<div class="modal-stub" v-if="open"><slot /><slot name="footer" /></div>',
   },
   'a-list': {
     props: ['dataSource'],
@@ -73,8 +78,13 @@ const stubs = {
   'a-empty': { template: '<div class="empty-stub" />' },
 }
 
-const mountConsole = async () => {
-  const wrapper = mount(AgentConsole, { global: { plugins: [createPinia()], stubs } })
+const mountConsole = async (path = '/agent/console') => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/agent/console', name: 'AgentConsole', component: AgentConsole }],
+  })
+  await router.push(path)
+  const wrapper = mount(AgentConsole, { global: { plugins: [createPinia(), router], stubs } })
   await flushPromises()
   return wrapper
 }
@@ -84,6 +94,7 @@ describe('AgentConsole', () => {
     streamScripts.length = 0
     confirmCalls.length = 0
     vi.clearAllMocks()
+    vi.mocked(listTasksApi).mockResolvedValue([])
   })
 
   it('runs a task and renders plan, steps, durations and result', async () => {
@@ -140,7 +151,7 @@ describe('AgentConsole', () => {
     expect(wrapper.get('.modal-stub').text()).toContain('指派工单')
     expect(wrapper.get('.modal-stub').text()).toContain('Jerry')
 
-    await wrapper.get('.modal-ok').trigger('click')
+    await wrapper.get('.modal-stub').findAll('button').find((button) => button.text() === '确认执行')!.trigger('click')
     await flushPromises()
 
     expect(confirmCalls).toEqual([{ id: 'task-1', confirmationId: 'confirm-123', approved: true }])
@@ -159,9 +170,126 @@ describe('AgentConsole', () => {
     expect(wrapper.get('.alert-stub').text()).toContain('已达最大步数上限')
   })
 
+  it('submits a pinned ticket diagnosis from the workbench', async () => {
+    const wrapper = await mountConsole('/agent/console?ticketId=T-7')
+    expect(wrapper.text()).toContain('工单辅助诊断')
+    await wrapper.findAll('button').find((button) => button.text() === '开始诊断')!.trigger('click')
+    await flushPromises()
+    expect(createTicketDiagnosisApi).toHaveBeenCalledWith('T-7')
+    expect(createTaskApi).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('clears the previous ticket and ignores late stream events', async () => {
+    let finish!: () => void
+    vi.mocked(streamTaskEvents).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = await mountConsole('/agent/console?ticketId=A')
+    try {
+      await wrapper.findAll('button').find(button => button.text() === '开始诊断')!.trigger('click')
+      await flushPromises()
+      const [, emit, signal] = vi.mocked(streamTaskEvents).mock.calls[0]!
+      emit('result', { summary: '旧报告' })
+      emit('confirm_required', { confirmationId: 'old', title: '旧确认' })
+      await flushPromises()
+      expect(wrapper.vm.$router.currentRoute.value.query.taskId).toBe('task-diagnosis')
+      expect(wrapper.text()).toContain('旧报告')
+      expect(wrapper.get('.modal-stub').text()).toContain('旧确认')
+      await wrapper.vm.$router.push('/agent/console?ticketId=B&taskId=task-diagnosis')
+      emit('result', { summary: '延迟报告' })
+      emit('confirm_required', { confirmationId: 'late' })
+      finish()
+      await flushPromises()
+      expect(wrapper.vm.$router.currentRoute.value.query).toEqual({ ticketId: 'B' })
+      expect(getTaskApi).not.toHaveBeenCalled()
+      expect(signal.aborted).toBe(true)
+      expect(wrapper.text()).not.toMatch(/旧报告|延迟报告|执行中/)
+      expect(wrapper.find('.modal-stub').exists()).toBe(false)
+      expect(wrapper.text()).toContain('开始诊断')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('ignores a diagnosis created after navigation to another ticket', async () => {
+    let resolve!: (value: { taskId: string }) => void
+    vi.mocked(createTicketDiagnosisApi).mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const wrapper = await mountConsole('/agent/console?ticketId=A')
+    try {
+      await wrapper.findAll('button').find(button => button.text() === '开始诊断')!.trigger('click')
+      await flushPromises()
+      await wrapper.vm.$router.push('/agent/console?ticketId=B')
+      resolve({ taskId: 'late' })
+      await flushPromises()
+      expect(wrapper.vm.$router.currentRoute.value.query).toEqual({ ticketId: 'B' })
+      expect(streamTaskEvents).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('preserves the new ticket history when the previous detail arrives late', async () => {
+    const detail = (id: string) => ({
+      task: { id, goal: id, status: 'DONE', resultText: id + '报告', createdAt: '', updatedAt: '' },
+      steps: [],
+    })
+    let resolve!: (value: ReturnType<typeof detail>) => void
+    vi.mocked(getTaskApi).mockReturnValueOnce(new Promise(done => { resolve = done }))
+      .mockResolvedValueOnce(detail('new'))
+    const wrapper = await mountConsole('/agent/console?ticketId=A&taskId=old')
+    try {
+      await wrapper.vm.$router.push('/agent/console?ticketId=B&taskId=new')
+      await flushPromises()
+      resolve(detail('old'))
+      await flushPromises()
+      expect(wrapper.text()).toContain('new报告')
+      expect(wrapper.text()).not.toContain('old报告')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps the new confirmation when the previous submission finishes', async () => {
+    const detail = (id: string) => ({
+      task: { id, goal: id, status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '' },
+      steps: [],
+      pendingConfirmation: { confirmationId: id, tool: 'ticket.comment', title: id, preview: {} },
+    })
+    vi.mocked(getTaskApi).mockResolvedValueOnce(detail('old')).mockResolvedValueOnce(detail('new'))
+    let finish!: (value: Awaited<ReturnType<typeof confirmTaskApi>>) => void
+    vi.mocked(confirmTaskApi).mockReturnValueOnce(new Promise(done => { finish = done }))
+    const wrapper = await mountConsole('/agent/console?ticketId=A&taskId=old')
+    try {
+      await wrapper.get('.modal-stub').findAll('button').find(button => button.text() === '确认执行')!.trigger('click')
+      await wrapper.vm.$router.push('/agent/console?ticketId=B&taskId=new')
+      await flushPromises()
+      finish({ taskId: 'old', approved: true })
+      await flushPromises()
+      expect(wrapper.get('.modal-stub').text()).toContain('new')
+      expect(getTaskApi).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('opens the confirmation for each direct task URL', async () => {
+    const pending = (id: string) => ({
+      task: { id, goal: '处理 ' + id, status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '' },
+      steps: [],
+      pendingConfirmation: { confirmationId: 'confirm-' + id, tool: 'ticket.comment', title: '备注 ' + id, preview: {} },
+    })
+    vi.mocked(getTaskApi).mockResolvedValueOnce(pending('one')).mockResolvedValueOnce(pending('two'))
+    const first = await mountConsole('/agent/console?taskId=one')
+    expect(first.get('.modal-stub').text()).toContain('备注 one')
+    first.unmount()
+    const second = await mountConsole('/agent/console?taskId=two')
+    expect(second.get('.modal-stub').text()).toContain('备注 two')
+    expect(getTaskApi).toHaveBeenNthCalledWith(1, 'one')
+    expect(getTaskApi).toHaveBeenNthCalledWith(2, 'two')
+    second.unmount()
+  })
+
   it('restores confirm dialog from pending task detail and re-pulls detail after approval', async () => {
     const task = { id: 'task-h1', goal: '转派工单', status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '' }
-    const { getTaskApi, listTasksApi } = await import('@/api/agentTask')
     vi.mocked(listTasksApi).mockResolvedValue([task])
     vi.mocked(getTaskApi)
       .mockResolvedValueOnce({
@@ -186,11 +314,103 @@ describe('AgentConsole', () => {
     expect(wrapper.get('.modal-stub').text()).toContain('指派工单')
     expect(wrapper.get('.modal-stub').text()).toContain('Jerry')
 
-    await wrapper.get('.modal-ok').trigger('click')
+    await wrapper.get('.modal-stub').findAll('button').find((button) => button.text() === '确认执行')!.trigger('click')
     await flushPromises()
 
     expect(confirmCalls).toEqual([{ id: 'task-h1', confirmationId: 'confirm-789', approved: true }])
     expect(getTaskApi).toHaveBeenCalledTimes(2)
     expect(wrapper.find('.modal-stub').exists()).toBe(false)
+  })
+
+  it('cancels only the ID returned by a stopped create and leaves the newer run active', async () => {
+    let resolveStopped!: (data: { taskId: string }) => void
+    let finishLatest!: () => void
+    vi.mocked(createTaskApi)
+      .mockResolvedValueOnce({ taskId: 'previous' })
+      .mockReturnValueOnce(new Promise((resolve) => { resolveStopped = resolve }))
+      .mockResolvedValueOnce({ taskId: 'latest' })
+    vi.mocked(streamTaskEvents)
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(new Promise((resolve) => { finishLatest = resolve }))
+    const wrapper = await mountConsole()
+    const start = async (goal: string) => {
+      await wrapper.get('textarea').setValue(goal)
+      await wrapper.findAll('button').find((button) => button.text() === '启动任务')!.trigger('click')
+      await flushPromises()
+    }
+    await start('前一次任务')
+    await start('创建请求仍在等待的任务')
+    await wrapper.findAll('button').find((button) => button.text() === '停止')!.trigger('click')
+    expect(cancelTaskApi).not.toHaveBeenCalled()
+
+    await start('当前任务')
+    resolveStopped({ taskId: 'stopped' })
+    await flushPromises()
+    expect(cancelTaskApi).toHaveBeenCalledExactlyOnceWith('stopped', expect.any(Number))
+    expect(vi.mocked(streamTaskEvents).mock.calls.map(([id]) => id)).toEqual(['previous', 'latest'])
+    const [, latestEvent, latestSignal] = vi.mocked(streamTaskEvents).mock.calls[1]!
+    expect(latestSignal.aborted).toBe(false)
+    expect(wrapper.text()).toContain('执行中…')
+
+    latestEvent('result', { summary: '当前任务结果' })
+    finishLatest()
+    await flushPromises()
+    expect(wrapper.text()).toContain('当前任务结果')
+    wrapper.unmount()
+  })
+
+  it('ignores old SSE events and late history detail after starting the live task', async () => {
+    const history = { id: 'history', goal: '历史目标', status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '' }
+    let resolveHistory!: (detail: Awaited<ReturnType<typeof getTaskApi>>) => void
+    let finishOld!: () => void
+    let finishLive!: () => void
+    vi.mocked(listTasksApi).mockResolvedValueOnce([history])
+    vi.mocked(getTaskApi).mockReturnValueOnce(new Promise((resolve) => { resolveHistory = resolve }))
+    vi.mocked(createTaskApi)
+      .mockResolvedValueOnce({ taskId: 'old-live' })
+      .mockResolvedValueOnce({ taskId: 'new-live' })
+    vi.mocked(streamTaskEvents)
+      .mockReturnValueOnce(new Promise((resolve) => { finishOld = resolve }))
+      .mockReturnValueOnce(new Promise((resolve) => { finishLive = resolve }))
+    const wrapper = await mountConsole()
+    await wrapper.get('.recent-item').trigger('click')
+    await wrapper.get('textarea').setValue('停止旧流')
+    await wrapper.findAll('button').find((button) => button.text() === '启动任务')!.trigger('click')
+    await flushPromises()
+    const [, oldEvent, oldSignal] = vi.mocked(streamTaskEvents).mock.calls[0]!
+    await wrapper.findAll('button').find((button) => button.text() === '停止')!.trigger('click')
+    expect(oldSignal.aborted).toBe(true)
+    await wrapper.get('textarea').setValue('保持当前运行')
+    await wrapper.findAll('button').find((button) => button.text() === '启动任务')!.trigger('click')
+    await flushPromises()
+    const oldPending = { confirmationId: 'old', tool: 'ticket.assign', title: '旧任务确认' }
+    resolveHistory({ task: history, steps: [], pendingConfirmation: oldPending })
+    oldEvent('confirm_required', oldPending)
+    oldEvent('result', { summary: '旧结果' })
+    finishOld()
+    await flushPromises()
+
+    expect(wrapper.get('textarea').element.value).toBe('保持当前运行')
+    expect(wrapper.find('.modal-stub').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('旧结果')
+    expect(wrapper.text()).toContain('执行中…')
+    finishLive()
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('does not cancel a stopped task using a newer auth session', async () => {
+    let resolveStopped!: (data: { taskId: string }) => void
+    vi.mocked(createTaskApi).mockReturnValueOnce(new Promise((resolve) => { resolveStopped = resolve }))
+    const wrapper = await mountConsole()
+    await wrapper.get('textarea').setValue('旧账号任务')
+    await wrapper.findAll('button').find((button) => button.text() === '启动任务')!.trigger('click')
+    await wrapper.findAll('button').find((button) => button.text() === '停止')!.trigger('click')
+    advanceAuthSession()
+    resolveStopped({ taskId: 'prior-account' })
+    await flushPromises()
+    expect(cancelTaskApi).not.toHaveBeenCalled()
+    expect(streamTaskEvents).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })
