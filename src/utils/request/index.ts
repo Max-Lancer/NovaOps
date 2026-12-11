@@ -238,7 +238,7 @@ const onResponse = async (response: AxiosResponse<ApiResponse<unknown>>) => {
   if (!config.skipErrorToast) {
     message.error(msg || 'Request failed')
   }
-  return Promise.reject(new Error(msg || 'Request failed'))
+  return Promise.reject(Object.assign(new Error(msg || 'Request failed'), { code }))
 }
 
 //拦截失败响应

@@ -61,9 +61,9 @@ const taskFrameReader = (response: Response) => {
   }
 }
 
-const ticketComments = async () => {
+const ticketComments = async (id = 'A-TICKET-0001') => {
   const { accessToken } = buildSession({ username: 'admin' })
-  const response = await fetch('http://localhost:3000/api/tickets/A-TICKET-0001/comments', {
+  const response = await fetch('http://localhost:3000/api/tickets/' + id + '/comments', {
     headers: { Authorization: 'Bearer ' + accessToken },
   })
   const result = await response.json()
@@ -71,6 +71,56 @@ const ticketComments = async () => {
 }
 
 describe('AI demo mock handlers', () => {
+  it('diagnoses a VPN ticket with evidence and writes a note only after confirmation', async () => {
+    const { accessToken } = buildSession({ username: 'admin' })
+    const created = await fetch('http://localhost:3000/api/tickets', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '远程接入频繁断连', description: 'VPN 客户端出现 E806', priority: 'medium' }),
+    }).then((response) => response.json())
+    const ticketId = created.data.id as string
+    const job = await request('admin', '/tasks/diagnosis', { ticketId }).then((response) => response.json())
+    const id = job.data.taskId as string
+    const stream = taskFrameReader(await request('admin', '/tasks/' + id + '/stream', {}))
+    const pending = await stream.until('confirm_required')
+    const evidence = await request('admin', '/tasks/' + id + '/evidence').then((response) => response.json())
+    expect(evidence.data.some((item: { observationJson: string }) => item.observationJson.includes('VPN 故障排查手册'))).toBe(true)
+    const steps = await request('admin', '/tasks/' + id).then((response) => response.json())
+    expect(steps.data.steps.find((step: { toolName: string }) => step.toolName === 'kb.search')?.argsJson)
+      .toContain('VPN 客户端出现 E806')
+    expect(pending.preview).toMatchObject({ ticketId })
+    expect(await ticketComments(ticketId)).toHaveLength(0)
+    const confirmation = { confirmationId: pending.confirmationId, approved: true }
+    expect((await request('admin', '/tasks/' + id + '/confirm', confirmation).then((r) => r.json())).code).toBe(0)
+    expect((await stream.until('result')).summary).toContain('待核实信息')
+    expect((await request('admin', '/tasks/' + id + '/confirm', confirmation).then((r) => r.json())).code).toBe(409)
+    expect(await ticketComments(ticketId)).toHaveLength(1)
+    await stream.cancel()
+  })
+
+  it('completes ticket diagnosis without confirmation when the knowledge base has no guide', async () => {
+    const { accessToken } = buildSession({ username: 'admin' })
+    const created = await fetch('http://localhost:3000/api/tickets', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '投影设备故障', description: '屏幕无信号', priority: 'medium' }),
+    }).then((response) => response.json())
+    const ticketId = created.data.id as string
+    const job = await request('admin', '/tasks/diagnosis', { ticketId }).then((response) => response.json())
+    const id = job.data.taskId as string
+    const stream = taskFrameReader(await request('admin', '/tasks/' + id + '/stream', {}))
+
+    expect((await stream.until('result')).summary).toContain('知识库中没有与查询相关的内容')
+    const detail = await request('admin', '/tasks/' + id).then((response) => response.json())
+    expect(detail.data.steps.find((step: { toolName: string }) => step.toolName === 'kb.search')?.observationJson)
+      .toContain('知识库中没有与查询相关的内容')
+    expect(detail.data.steps.some((step: { toolName: string }) => step.toolName === 'ticket.comment')).toBe(false)
+    const evidence = await request('admin', '/tasks/' + id + '/evidence').then((response) => response.json())
+    expect(evidence.data.some((item: { toolName: string }) => item.toolName === 'kb.search')).toBe(false)
+    expect(await ticketComments(ticketId)).toHaveLength(0)
+    await stream.cancel()
+  })
+
   it('keeps distinct validation reasons and preserves the supported answer and citation on reload', async () => {
     const question = '模拟检索异常：NovaOps 如何给出引用？'
     const failure = await readChat('admin', question)

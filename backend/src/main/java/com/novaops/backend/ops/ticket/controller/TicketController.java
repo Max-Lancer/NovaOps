@@ -7,6 +7,7 @@ import com.novaops.backend.common.security.RequirePermission;
 import com.novaops.backend.ops.ticket.dto.AttachmentDownload;
 import com.novaops.backend.ops.ticket.dto.CreateCommentRequest;
 import com.novaops.backend.ops.ticket.dto.CreateTicketRequest;
+import com.novaops.backend.ops.ticket.dto.ReportedTicketResponse;
 import com.novaops.backend.ops.ticket.dto.TicketActionRequest;
 import com.novaops.backend.ops.ticket.dto.TicketAttachmentResponse;
 import com.novaops.backend.ops.ticket.dto.TicketCommentResponse;
@@ -59,6 +60,16 @@ public class TicketController {
   @GetMapping("/mine")
   public ApiResponse<PageResult<TicketListItemResponse>> mine(@Valid @ModelAttribute TicketListQuery query) {
     return ApiResponse.success(ticketService.listMine(RequestContext.getRequired(), query));
+  }
+
+  @GetMapping("/reported")
+  public ApiResponse<PageResult<ReportedTicketResponse>> reported(@Valid @ModelAttribute TicketListQuery query) {
+    return ApiResponse.success(ticketService.listReported(RequestContext.getRequired(), query));
+  }
+
+  @GetMapping("/reported/{id}")
+  public ApiResponse<ReportedTicketResponse> reportedDetail(@PathVariable("id") String id) {
+    return ApiResponse.success(ticketService.reportedDetail(RequestContext.getRequired(), id));
   }
 
   @GetMapping("/{id}")

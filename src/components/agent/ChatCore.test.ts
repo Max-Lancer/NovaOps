@@ -192,6 +192,9 @@ describe('ChatCore', () => {
   it.each([
     { reason: 'no_retrieved_chunks', count: 0, label: '未找到相关资料', hint: '设备型号、错误码或文档名称' },
     { reason: 'no_validated_chunks', count: 3, label: '检索到的资料不足以支持回答', hint: '具体故障现象或指定参考文档' },
+    { reason: 'document_scope_not_found', count: 0, label: '未找到指定文档', hint: '完整文档标题' },
+    { reason: 'document_scope_ambiguous', count: 0, label: '存在多份同名文档', hint: '唯一标题' },
+    { reason: 'document_scope_not_ready', count: 0, label: '指定文档尚未就绪', hint: '成功入库' },
   ])('offers context for $reason in live and reopened chats', async ({ reason, count, label, hint }) => {
     const conversation = {
       id: 'rag-context', userId: 'user-1', title: '排查故障',
