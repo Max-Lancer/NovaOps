@@ -12,7 +12,10 @@ import com.novaops.backend.common.exception.BusinessException;
 import com.novaops.backend.common.security.CurrentSession;
 import com.novaops.backend.ops.ticket.dto.TicketDetailResponse;
 import com.novaops.backend.ops.ticket.service.TicketService;
+import java.util.ArrayDeque;
 import java.util.List;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -54,6 +57,10 @@ class ConfirmationRecoveryTest {
   }
 
   private AgentTaskService restart() {
+    return restart(Runnable::run);
+  }
+
+  private AgentTaskService restart(Executor dispatcher) {
     database = new RecoveryDatabase(database.source, false);
     var registry = new ToolRegistry(List.of(new ReadTicket(), new ReadKb(), new WriteNote()));
     var gateway = new TaskModelGateway() {
@@ -75,13 +82,18 @@ class ConfirmationRecoveryTest {
     var ticketService = mock(TicketService.class);
     var ticket = new TicketDetailResponse();
     ticket.setTitle("无法登录");
-    when(ticketService.detail(user, "T1")).thenReturn(ticket);
+    when(ticketService.detail(any(), eq("T1"))).thenReturn(ticket);
     var auth = mock(AuthService.class);
-    when(auth.menu(user)).thenReturn(menu);
+    var account = new com.novaops.backend.auth.model.UserRecord();
+    account.setId(user.getUserId());
+    account.setUsername(user.getUsername());
+    account.setDisplayName(user.getDisplayName());
+    when(auth.requireEnabledUser(user.getUserId())).thenReturn(account);
+    when(auth.menu(any())).thenReturn(menu);
     var engine = new AgentTaskEngine(registry, gateway, new EngineConfig(10, 2, 2000, 20, 1),
-        Runnable::run, new ObjectMapper());
+        Runnable::run, new ObjectMapper(), database.writes(auth));
     return new AgentTaskService(engine, registry, auth, database.tasks, database.audits,
-        new ObjectMapper(), ticketService, Runnable::run, database.store);
+        new ObjectMapper(), ticketService, dispatcher, database.store, database.runtime);
   }
 
   private String start() {
@@ -90,6 +102,133 @@ class ConfirmationRecoveryTest {
 
   private String token(String id) {
     return database.store.pending(id, user.getUserId()).confirmationId();
+  }
+
+  @Test
+  void startupResumesApprovedStepBeforeFirstDispatchAndHonorsCapacity() {
+    String id = start();
+    var queue = new ArrayDeque<Runnable>();
+    restart(queue::add).confirm(user, id, token(id), true);
+    assertEquals(1, queue.size());
+    assertEquals(0, writes.get());
+    var overloaded = restart(command -> { throw new RejectedExecutionException(); });
+    assertEquals(0, overloaded.recoverRunningTasks());
+    assertNotNull(database.runtime.load(id));
+    assertNull(overloaded.sessionIfPresent(id));
+    var service = restart();
+    new AgentTaskCleanupTask(service, 30).resumeOnStartup();
+    assertEquals(1, writes.get());
+    assertEquals(2, reads.get());
+    assertEquals("DONE", database.tasks.findTask(id, "tester").getStatus());
+    assertNull(database.runtime.load(id));
+    assertEquals(0, restart().recoverRunningTasks());
+  }
+
+  @Test
+  void fullQueueAfterApprovalLeavesDurableWorkForNextScan() {
+    String id = start();
+    String confirmation = token(id);
+    var service = restart(command -> { throw new RejectedExecutionException(); });
+    assertEquals(true, service.confirm(user, id, confirmation, true).get("approved"));
+    assertNotNull(database.runtime.load(id));
+    assertEquals("RUNNING", database.tasks.findTask(id, "tester").getStatus());
+    assertEquals(0, writes.get());
+    var recovered = restart();
+    new AgentTaskCleanupTask(recovered, 30).sweep();
+    assertEquals(1, writes.get());
+    assertEquals("DONE", database.tasks.findTask(id, "tester").getStatus());
+  }
+
+  @Test
+  void startupDatabaseOutageDoesNotStopBootAndScanRunsAgain() {
+    var tasks = mock(AgentTaskService.class);
+    when(tasks.recoverRunningTasks()).thenThrow(new org.springframework.dao.DataAccessResourceFailureException("offline"))
+        .thenReturn(1);
+    var job = new AgentTaskCleanupTask(tasks, 30);
+    assertDoesNotThrow(job::resumeOnStartup);
+    job.sweep();
+    verify(tasks, times(2)).recoverRunningTasks();
+  }
+
+  @Test
+  void rejectionSurvivesCrashBeforeWorkerStartsAndReplansOnlyOnce() {
+    String id = start();
+    restart(task -> {}).confirm(user, id, token(id), false);
+    assertNotNull(database.runtime.load(id).denied());
+    assertEquals(1, restart().recoverRunningTasks());
+    assertEquals(0, writes.get());
+    assertEquals(1, proposals.get());
+    assertEquals(1, reads.get());
+    assertEquals(1, database.store.pending(id, "tester").revisions());
+    assertNull(database.runtime.load(id));
+  }
+
+  @Test
+  void runningSnapshotDamageAndUncertainExternalCallStopForReview() {
+    var service = restart(task -> {});
+    String damaged = (String) service.create(user, "损坏").get("taskId");
+    String external = (String) service.create(user, "MCP").get("taskId");
+    database.db.update("update agent_task_runtime set state_json='{}' where task_id=?", damaged);
+    var state = service.sessionIfPresent(external).state();
+    database.runtime.save(state.runningSnapshot(true), () -> {});
+    assertEquals(0, restart().recoverRunningTasks());
+    for (String id : List.of(damaged, external)) {
+      database.tasks.finishTask(id, "FAILED", null, "stale");
+      assertEquals("NEEDS_REVIEW", database.tasks.findTask(id, "tester").getStatus());
+    }
+    assertEquals(0, reads.get());
+    assertEquals(0, writes.get());
+  }
+
+  @Test
+  void approvalCannotRunWithRevokedPermissionOrAfterCancellation() {
+    String id = start();
+    restart(task -> {}).confirm(user, id, token(id), true);
+    menu.setPermissions(List.of("agent:task"));
+    assertEquals(1, restart().recoverRunningTasks());
+    assertEquals("FAILED", database.tasks.findTask(id, "tester").getStatus());
+    var service = restart(task -> {});
+    String cancelled = (String) service.create(user, "取消").get("taskId");
+    service.cancel(user, cancelled);
+    assertEquals(0, restart().recoverRunningTasks());
+    assertNull(database.runtime.load(cancelled));
+    assertEquals(0, writes.get());
+  }
+
+  @Test
+  void failedAuditRollsBackStepAndEvidenceAndStopsWork() {
+    database.db.execute("alter table agent_audit_log add constraint fail_audit check(source<>'task')");
+    String id = start();
+    assertEquals("NEEDS_REVIEW", database.tasks.findTask(id, "tester").getStatus());
+    assertTrue(database.tasks.listEvidence(id).isEmpty());
+    assertTrue(database.tasks.listSteps(id).isEmpty());
+    assertEquals(0, restart().recoverRunningTasks());
+    assertEquals(0, writes.get());
+  }
+
+  @Test
+  void failureSavingContinuationRollsBackApproval() {
+    String id = start();
+    String original = token(id);
+    database.db.execute("alter table agent_task_runtime add constraint reject_resume check(schema_version<>1)");
+    assertThrows(org.springframework.dao.DataAccessException.class, () -> restart().confirm(user, id, original, true));
+    assertEquals(original, token(id));
+    assertEquals("AWAITING_CONFIRM", database.tasks.findTask(id, "tester").getStatus());
+    assertEquals(0, writes.get());
+  }
+
+  @Test
+  void startupBeforePlanningIsRecoverableAndActiveTasksAreNotSubmittedTwice() {
+    var paused = restart(task -> {});
+    String id = (String) paused.create(user, "初始任务").get("taskId");
+    var queue = new ArrayDeque<Runnable>();
+    var recovered = restart(queue::add);
+    assertEquals(1, recovered.recoverRunningTasks());
+    assertEquals(0, recovered.recoverRunningTasks());
+    assertEquals(1, queue.size());
+    queue.remove().run();
+    assertNotNull(database.store.pending(id, "tester"));
+    assertEquals(1, reads.get());
   }
 
   @Test
@@ -212,6 +351,10 @@ class ConfirmationRecoveryTest {
     String token = token(id);
     database.db.update("update agent_task_checkpoint set schema_version=2 where task_id=?", id);
     assertThrows(BusinessException.class, () -> restart().confirm(user, id, token, true));
+    var detail = restart().detail(user, id);
+    assertNotNull(detail.get("pendingConfirmationError"));
+    assertNull(detail.get("pendingConfirmation"));
+    assertFalse(((List<?>) detail.get("steps")).isEmpty());
     database.db.update("update agent_task_checkpoint set schema_version=1,state_json='{}' where task_id=?", id);
     assertThrows(BusinessException.class, () -> restart().confirm(user, id, token, true));
     assertEquals(0, writes.get());

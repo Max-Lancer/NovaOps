@@ -4,6 +4,9 @@ import java.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -25,9 +28,21 @@ public class AgentTaskCleanupTask {
     this.staleMinutes = staleMinutes;
   }
 
+  @EventListener(ApplicationReadyEvent.class)
+  public void resumeOnStartup() {
+    try {
+      int count = taskService.recoverRunningTasks();
+      log.info("agent tasks resumed on startup: {}", count);
+    } catch (DataAccessException ex) {
+      log.warn("启动恢复扫描失败，检查数据库连接和 Agent 迁移，定时任务将再次扫描: {}",
+          ex.getClass().getSimpleName());
+    }
+  }
+
   @Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
   public void sweep() {
     try {
+      taskService.recoverRunningTasks();
       int swept = taskService.sweepStaleTasks(Duration.ofMinutes(staleMinutes));
       if (swept > 0) {
         log.info("agent task cleanup: swept {} stale task(s)", swept);

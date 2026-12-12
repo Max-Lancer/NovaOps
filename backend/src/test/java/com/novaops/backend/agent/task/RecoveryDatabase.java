@@ -21,6 +21,12 @@ final class RecoveryDatabase {
   final AgentTaskMapper tasks;
   final AgentAuditMapper audits;
   final ConfirmationStore store;
+  final RuntimeStore runtime;
+
+  ToolExecutionStore writes(com.novaops.backend.auth.service.AuthService auth) {
+    return new ToolExecutionStore(db, new TransactionTemplate(new DataSourceTransactionManager(source)),
+        new ObjectMapper(), auth, runtime);
+  }
 
   static RecoveryDatabase fresh() {
     var source = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
@@ -37,6 +43,7 @@ final class RecoveryDatabase {
         String tables = sql.substring(sql.indexOf("create table agent_task ("), sql.indexOf("create table biz_ticket ("));
         run(tables);
         run(Files.readString(Path.of("sql/migration_agent_confirmation.sql")));
+        run(Files.readString(Path.of("sql/migration_agent_execution.sql")));
       }
       var factory = new SqlSessionFactoryBean();
       factory.setDataSource(source);
@@ -48,8 +55,10 @@ final class RecoveryDatabase {
       var session = new SqlSessionTemplate(factory.getObject());
       tasks = session.getMapper(AgentTaskMapper.class);
       audits = session.getMapper(AgentAuditMapper.class);
+      runtime = new RuntimeStore(db, new TransactionTemplate(new DataSourceTransactionManager(source)),
+          new ObjectMapper());
       store = new ConfirmationStore(db, new TransactionTemplate(new DataSourceTransactionManager(source)),
-          new ObjectMapper(), tasks);
+          new ObjectMapper(), tasks, runtime);
     } catch (Exception ex) {
       throw new IllegalStateException(ex);
     }

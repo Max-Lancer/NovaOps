@@ -18,6 +18,7 @@ import TaskTimeline from '@/components/agent/TaskTimeline.vue'
 import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
 import type { TaskStepView } from '@/components/agent/TaskTimeline.vue'
 import { parseStepObservation, stepSpanText } from '@/utils/taskStep'
+import { reviewMessage, taskDetailStatus, taskStatusColor, taskStatusLabel } from './taskStatus'
 import { getAuthSessionVersion } from '@/utils/request/token'
 
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
@@ -51,7 +52,11 @@ const confirmSubmitting = ref(false)
 const active = ref(true)
 const result = ref('')
 const errorText = ref('')
+const needsReview = ref(false)
 const recentTasks = ref<AgentTaskDto[]>([])
+// 详情和最近任务可能并发返回，迟到的列表不能覆盖当前任务的核对提示。
+const recentStatus = (item: AgentTaskDto) =>
+  item.id === taskId.value && needsReview.value ? 'NEEDS_REVIEW' : item.status
 const stats = ref<AgentTaskStatsDto | null>(null)
 const viewingHistory = ref(false)
 
@@ -78,7 +83,7 @@ const rememberTask = (id?: string) => {
 let mounted = true
 
 const canSubmit = computed(() =>
-  Boolean(diagnosisTicketId.value || goal.value.trim()) && !running.value && !confirmSubmitting.value,
+  Boolean(diagnosisTicketId.value || goal.value.trim()) && !running.value && !confirmSubmitting.value && !needsReview.value,
 )
 const confirmationOpen = computed(() => active.value && confirmVisible.value && Boolean(confirmInfo.value))
 watch(() => Boolean(confirmInfo.value), (pending) => emit('pendingConfirmationChange', pending))
@@ -163,7 +168,8 @@ const handleEvent = (event: string, data: Record<string, unknown>) => {
   }
   if (event === 'error') {
     clearConfirmation()
-    errorText.value = String(data.message || '任务失败')
+    needsReview.value = data.status === 'NEEDS_REVIEW'
+    errorText.value = String(data.message || (needsReview.value ? '' : '任务失败'))
   }
 }
 
@@ -300,7 +306,9 @@ const openHistory = async (id: string, refresh = false) => {
     taskId.value = id
     goal.value = detail.task.goal
     result.value = detail.task.resultText || ''
-    errorText.value = detail.task.errorText || ''
+    const status = taskDetailStatus(detail)
+    needsReview.value = status === 'NEEDS_REVIEW'
+    errorText.value = detail.pendingConfirmationError || detail.task.errorText || ''
     planSteps.value = []
     planAt.value = undefined
     resultAt.value = undefined
@@ -317,7 +325,7 @@ const openHistory = async (id: string, refresh = false) => {
           at: parsed.at,
         }
       })
-    const pending = detail.pendingConfirmation
+    const pending = status === 'AWAITING_CONFIRM' ? detail.pendingConfirmation : undefined
     if (!pending) clearConfirmation()
     else if (confirmInfo.value?.confirmationId !== pending.confirmationId) {
       confirmInfo.value = {
@@ -329,7 +337,7 @@ const openHistory = async (id: string, refresh = false) => {
       confirmVisible.value = true
     }
     if (active.value && linkedTask.value === id &&
-        (detail.task.status === 'RUNNING' || detail.task.status === 'AWAITING_CONFIRM')) {
+        (status === 'RUNNING' || status === 'AWAITING_CONFIRM')) {
       historyTimer = setTimeout(() => { void openHistory(id, true) }, 1500)
     }
   } catch (caught) {
@@ -357,6 +365,7 @@ watch([diagnosisTicketId, linkedTask, () => route.path], ([ticket, id, path], pr
     confirmSubmitting.value = false
     clearConfirmation()
     viewingHistory.value = false
+    needsReview.value = false
     taskId.value = ''
     goal.value = ''
     result.value = ''
@@ -387,6 +396,8 @@ const startNew = () => {
   void rememberTask()
   clearConfirmation()
   viewingHistory.value = false
+  if (needsReview.value) goal.value = ''
+  needsReview.value = false
   taskId.value = ''
   result.value = ''
   errorText.value = ''
@@ -454,11 +465,19 @@ onBeforeUnmount(() => {
             </a-button>
             <a-button v-if="running" danger @click="onCancelTask">停止</a-button>
             <a-button v-if="confirmInfo" @click="confirmVisible = true">查看待确认</a-button>
-            <a-button v-if="viewingHistory" @click="startNew">新建任务</a-button>
+            <a-button v-if="viewingHistory || needsReview" @click="startNew">新建任务</a-button>
           </div>
         </a-card>
 
-        <a-alert v-if="errorText" type="error" show-icon :message="errorText" class="console-block" />
+        <a-alert
+          v-if="needsReview"
+          type="warning"
+          show-icon
+          :message="reviewMessage"
+          :description="errorText || undefined"
+          class="console-block"
+        />
+        <a-alert v-else-if="errorText" type="error" show-icon :message="errorText" class="console-block" />
 
         <a-card v-if="stats" class="console-card" :bordered="false" title="任务统计">
           <div class="stat-cards">
@@ -501,9 +520,7 @@ onBeforeUnmount(() => {
             <template #renderItem="{ item }">
               <a-list-item class="recent-item" @click="!confirmSubmitting && selectHistory(item.id)">
                 <div class="recent-goal">{{ item.goal }}</div>
-                <a-tag :color="item.status === 'DONE' ? 'success' : item.status === 'FAILED' ? 'error' : 'processing'">
-                  {{ item.status }}
-                </a-tag>
+                <a-tag :color="taskStatusColor(recentStatus(item))">{{ taskStatusLabel(recentStatus(item)) }}</a-tag>
               </a-list-item>
             </template>
           </a-list>

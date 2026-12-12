@@ -3,6 +3,7 @@ package com.novaops.backend.agent.task;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.novaops.backend.agent.engine.model.EngineState.WaitingSnapshot;
+import com.novaops.backend.agent.engine.model.RunningSnapshot;
 import com.novaops.backend.agent.task.mapper.AgentTaskMapper;
 import com.novaops.backend.agent.task.model.AgentTaskStepRecord;
 import com.novaops.backend.common.exception.BusinessException;
@@ -15,16 +16,18 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Only pending decisions can be resumed. A consumed decision is a receipt, never a retry instruction. */
+/** A decision and its continuation commit together. Repeated API calls never schedule a second run. */
 @Service
 public class ConfirmationStore {
-  private static final int SCHEMA = 1;
+  static final int SCHEMA = 1;
   private final JdbcTemplate db;
   private final TransactionTemplate tx;
   private final ObjectMapper json;
   private final AgentTaskMapper tasks;
+  private final RuntimeStore runtime;
 
-  public ConfirmationStore(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json, AgentTaskMapper tasks) {
+  public ConfirmationStore(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json, AgentTaskMapper tasks, RuntimeStore runtime) {
+    this.runtime = runtime;
     this.db = db;
     this.tx = tx;
     this.json = json;
@@ -45,6 +48,7 @@ public class ConfirmationStore {
           update agent_task set status='AWAITING_CONFIRM', updated_at=current_timestamp
           where id=? and user_id=? and status='RUNNING'
           """, snapshot.taskId(), snapshot.userId()) != 1) throw conflict();
+      runtime.remove(snapshot.taskId());
       tasks.insertStep(step);
       db.update("""
           insert into agent_task_checkpoint(task_id,step_id,schema_version,state_json) values(?,?,?,?)
@@ -108,6 +112,7 @@ public class ConfirmationStore {
           update agent_task set status='RUNNING',updated_at=current_timestamp
           where id=? and user_id=? and status='AWAITING_CONFIRM'
           """, snapshot.taskId(), snapshot.userId()) != 1) throw conflict();
+      runtime.save(RunningSnapshot.decision(snapshot, approved), () -> {});
       return true;
     }));
   }
@@ -118,6 +123,7 @@ public class ConfirmationStore {
           update agent_task_confirmation set status='CANCELLED',decided_at=current_timestamp(3)
           where task_id=? and user_id=? and status='PENDING'
           """, taskId, userId);
+      runtime.remove(taskId);
       tasks.finishTask(taskId, "CANCELLED", null, "用户取消任务");
     });
   }
@@ -152,7 +158,7 @@ public class ConfirmationStore {
     return approved ? "APPROVED" : "REJECTED";
   }
 
-  private static String hash(String state) {
+  static String hash(String state) {
     try {
       return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(state.getBytes(StandardCharsets.UTF_8)));
     } catch (NoSuchAlgorithmException impossible) {

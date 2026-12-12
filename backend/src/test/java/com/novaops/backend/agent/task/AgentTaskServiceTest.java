@@ -89,16 +89,26 @@ class AgentTaskServiceTest {
 
   @Mock
   private ConfirmationStore confirmations;
+  @Mock
+  private RuntimeStore runtime;
   private RecoveryDatabase recovery;
   private AgentTaskService service;
   private final CurrentSession session = new CurrentSession("user-1", "alice", "Alice");
 
   @BeforeEach
   void setUp() {
+    lenient().doAnswer(call -> {
+      call.getArgument(1, Runnable.class).run();
+      return null;
+    }).when(runtime).save(any(), any());
+    lenient().doAnswer(call -> {
+      call.getArgument(1, Runnable.class).run();
+      return null;
+    }).when(runtime).finish(any(), any());
     //直接执行器：引擎在 create 调用线程内同步跑完，便于断言
     service = new AgentTaskService(
         engine, toolRegistry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), ticketService, Runnable::run, confirmations);
+        new ObjectMapper(), ticketService, Runnable::run, confirmations, runtime);
     MenuDataResponse menu = new MenuDataResponse();
     menu.setPermissions(List.of("agent:task"));
     lenient().when(authService.menu(any())).thenReturn(menu);
@@ -233,7 +243,7 @@ class AgentTaskServiceTest {
     };
     AgentTaskService rejectingService = new AgentTaskService(
         engine, toolRegistry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), ticketService, rejectingExecutor, confirmations);
+        new ObjectMapper(), ticketService, rejectingExecutor, confirmations, runtime);
 
     assertThrows(BusinessException.class, () -> rejectingService.create(session, "巡检"));
 
@@ -242,7 +252,7 @@ class AgentTaskServiceTest {
 
   // ---------- T4：挂起确认恢复 / TTL 清扫 / 会话驱逐 ----------
 
-  @AgentTool(name = "test.write", title = "写操作", description = "两段式写操作",
+  @AgentTool(name = "ticket.comment", title = "写操作", description = "两段式写操作",
       category = AgentToolCategory.WRITE)
   static class PausingWriteTool implements AgentToolExecutor {
     @Override
@@ -264,7 +274,7 @@ class AgentTaskServiceTest {
     @Override
     public TaskPlan plan(String goal, List<ToolDescriptor> tools) {
       return TaskPlan.of(List.of(
-          new PlannedStep(1, "test.write", Map.of("id", "A-1"), "需要确认的写操作")));
+          new PlannedStep(1, "ticket.comment", Map.of("id", "A-1"), "需要确认的写操作")));
     }
 
     @Override
@@ -316,14 +326,14 @@ class AgentTaskServiceTest {
   }
 
   private AgentTaskService pausedService(Executor executor) {
+    if (recovery == null) recovery = RecoveryDatabase.fresh();
     ToolRegistry registry = new ToolRegistry(List.of(new PausingWriteTool()));
     AgentTaskEngine realEngine = new AgentTaskEngine(
         registry, new PausePlanGateway(), new EngineConfig(10, 2, 2000, 20, 1),
-        Runnable::run, new ObjectMapper());
-    if (recovery == null) recovery = RecoveryDatabase.fresh();
+        Runnable::run, new ObjectMapper(), recovery.writes(authService));
     return new AgentTaskService(
         realEngine, registry, authService, recovery.tasks, recovery.audits,
-        new ObjectMapper(), ticketService, executor, recovery.store);
+        new ObjectMapper(), ticketService, executor, recovery.store, recovery.runtime);
   }
 
   @Test
@@ -394,7 +404,7 @@ class AgentTaskServiceTest {
     Map<String, Object> pending = (Map<String, Object>) detail.get("pendingConfirmation");
 
     assertNotNull(pending);
-    assertEquals("test.write", pending.get("tool"));
+    assertEquals("ticket.comment", pending.get("tool"));
     assertEquals("写操作", pending.get("title"));
     assertEquals(suspended.sessionIfPresent(taskId).state().pendingConfirmationId(),
         pending.get("confirmationId"));
@@ -441,10 +451,10 @@ class AgentTaskServiceTest {
     ToolRegistry registry = new ToolRegistry(List.of(new EchoTool()));
     AgentTaskEngine realEngine = new AgentTaskEngine(
         registry, new EchoPlanGateway(), new EngineConfig(10, 2, 2000, 20, 1),
-        Runnable::run, new ObjectMapper());
+        Runnable::run, new ObjectMapper(), org.mockito.Mockito.mock(com.novaops.backend.agent.engine.ApprovedToolExecutor.class));
     AgentTaskService service2 = new AgentTaskService(
         realEngine, registry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), ticketService, Runnable::run, confirmations);
+        new ObjectMapper(), ticketService, Runnable::run, confirmations, runtime);
 
     service2.create(session, "带时间戳任务");
 

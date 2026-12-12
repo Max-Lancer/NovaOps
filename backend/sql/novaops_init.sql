@@ -7,6 +7,8 @@ drop table if exists kb_upload_session;
 drop table if exists kb_chunk;
 drop table if exists kb_document;
 drop table if exists agent_audit_log;
+drop table if exists agent_tool_execution;
+drop table if exists agent_task_runtime;
 drop table if exists agent_task_confirmation;
 drop table if exists agent_task_checkpoint;
 drop table if exists agent_task_step;
@@ -211,6 +213,27 @@ create table if not exists agent_task_confirmation (
   unique key uk_confirmation_step (task_id, step_id),
   index idx_confirmation_pending (task_id, status),
   index idx_confirmation_expiry (status, expires_at)
+);
+
+-- MySQL 8. Apply after migration_agent_confirmation.sql.
+create table if not exists agent_task_runtime (
+  task_id varchar(64) primary key,
+  schema_version int not null,
+  state_json mediumtext not null,
+  state_hash char(64) not null,
+  updated_at datetime(3) not null default current_timestamp(3)
+);
+
+-- Receipts are inserted only on success, in the same transaction as the ticket write.
+create table if not exists agent_tool_execution (
+  task_id varchar(64) not null,
+  step_id varchar(64) not null,
+  tool_name varchar(100) not null,
+  snapshot_hash char(64) not null,
+  result_json mediumtext not null,
+  result_hash char(64) not null,
+  finished_at datetime(3) not null default current_timestamp(3),
+  primary key (task_id, step_id)
 );
 
 create table agent_task_step (
