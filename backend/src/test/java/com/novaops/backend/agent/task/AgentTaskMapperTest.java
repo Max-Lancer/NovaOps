@@ -59,6 +59,7 @@ class AgentTaskMapperTest {
 
     try (Connection connection = factory.getConfiguration().getEnvironment().getDataSource().getConnection();
         Statement statement = connection.createStatement()) {
+      statement.execute("create table agent_task_confirmation(task_id varchar(64),status varchar(20))");
       statement.execute("""
           create table agent_task (
             id varchar(64) primary key,

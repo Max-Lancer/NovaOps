@@ -87,6 +87,9 @@ class AgentTaskServiceTest {
   @Mock
   private TicketService ticketService;
 
+  @Mock
+  private ConfirmationStore confirmations;
+  private RecoveryDatabase recovery;
   private AgentTaskService service;
   private final CurrentSession session = new CurrentSession("user-1", "alice", "Alice");
 
@@ -95,7 +98,7 @@ class AgentTaskServiceTest {
     //直接执行器：引擎在 create 调用线程内同步跑完，便于断言
     service = new AgentTaskService(
         engine, toolRegistry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), ticketService, Runnable::run);
+        new ObjectMapper(), ticketService, Runnable::run, confirmations);
     MenuDataResponse menu = new MenuDataResponse();
     menu.setPermissions(List.of("agent:task"));
     lenient().when(authService.menu(any())).thenReturn(menu);
@@ -230,7 +233,7 @@ class AgentTaskServiceTest {
     };
     AgentTaskService rejectingService = new AgentTaskService(
         engine, toolRegistry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), ticketService, rejectingExecutor);
+        new ObjectMapper(), ticketService, rejectingExecutor, confirmations);
 
     assertThrows(BusinessException.class, () -> rejectingService.create(session, "巡检"));
 
@@ -317,9 +320,10 @@ class AgentTaskServiceTest {
     AgentTaskEngine realEngine = new AgentTaskEngine(
         registry, new PausePlanGateway(), new EngineConfig(10, 2, 2000, 20, 1),
         Runnable::run, new ObjectMapper());
+    if (recovery == null) recovery = RecoveryDatabase.fresh();
     return new AgentTaskService(
-        realEngine, registry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), ticketService, executor);
+        realEngine, registry, authService, recovery.tasks, recovery.audits,
+        new ObjectMapper(), ticketService, executor, recovery.store);
   }
 
   @Test
@@ -333,7 +337,7 @@ class AgentTaskServiceTest {
     assertNotNull(confirmation);
     service.confirm(session, id, confirmation, false);
     assertThrows(BusinessException.class, () -> service.confirm(session, id, confirmation, true));
-    assertThrows(BusinessException.class, () -> service.confirm(session, id, confirmation, false));
+    assertEquals(false, service.confirm(session, id, confirmation, false).get("approved"));
     assertEquals(1, queue.size());
     queue.remove().run();
     assertTrue(live.isTerminal());
@@ -360,8 +364,8 @@ class AgentTaskServiceTest {
       var first = executor.submit(confirm);
       var second = executor.submit(confirm);
       start.countDown();
-      assertTrue(first.get(5, TimeUnit.SECONDS) ^ second.get(5, TimeUnit.SECONDS));
-      verify(taskMapper).updateTaskStatus(taskId, "RUNNING");
+      assertTrue(first.get(5, TimeUnit.SECONDS) && second.get(5, TimeUnit.SECONDS));
+      assertEquals(1, recovery.tasks.listEvidence(taskId).size());
     } finally {
       executor.shutdownNow();
     }
@@ -377,30 +381,13 @@ class AgentTaskServiceTest {
     suspended.cancel(session, taskId);
     assertThrows(BusinessException.class, () -> suspended.confirm(session, taskId, confirmation, true));
     assertTrue(live.isTerminal());
-    verify(taskMapper).finishTask(taskId, "CANCELLED", null, "用户取消任务");
-    verify(taskMapper, never()).updateTaskStatus(taskId, "RUNNING");
+    assertEquals("CANCELLED", recovery.tasks.findTask(taskId, "user-1").getStatus());
   }
 
   @Test
   void detailExposesPendingConfirmationForSuspendedTask() {
     AgentTaskService suspended = pausedService();
     String taskId = (String) suspended.create(session, "挂起任务").get("taskId");
-
-    AgentTaskRecord record = new AgentTaskRecord();
-    record.setId(taskId);
-    record.setUserId("user-1");
-    record.setGoal("挂起任务");
-    record.setStatus("AWAITING_CONFIRM");
-    when(taskMapper.findTask(taskId, "user-1")).thenReturn(record);
-    AgentTaskStepRecord confirmStep = new AgentTaskStepRecord();
-    confirmStep.setId("step-1");
-    confirmStep.setTaskId(taskId);
-    confirmStep.setSeq(1);
-    confirmStep.setKind("confirm");
-    confirmStep.setToolName("test.write");
-    confirmStep.setObservationJson("{\"ticketId\":\"A-1\",\"action\":\"assign\"}");
-    confirmStep.setStatus("AWAITING_CONFIRM");
-    when(taskMapper.listSteps(taskId)).thenReturn(List.of(confirmStep));
 
     Map<String, Object> detail = suspended.detail(session, taskId);
     @SuppressWarnings("unchecked")
@@ -421,14 +408,12 @@ class AgentTaskServiceTest {
     AgentTaskService suspended = pausedService();
     String activeId = (String) suspended.create(session, "活跃挂起任务").get("taskId");
 
-    when(taskMapper.findStaleTaskIds(any())).thenReturn(List.of(activeId, "task_orphan"));
-
-    int swept = suspended.sweepStaleTasks(java.time.Duration.ofMinutes(30));
-
+    recovery.db.update("insert into agent_task(id,user_id,goal,status) values('task_orphan','user-1','old','AWAITING_CONFIRM')");
+    recovery.db.update("update agent_task set updated_at=timestampadd(hour,-2,current_timestamp)");
+    int swept = pausedService().sweepStaleTasks(java.time.Duration.ofMinutes(30));
     assertEquals(1, swept);
-    verify(taskMapper).finishTask(
-        eq("task_orphan"), eq("FAILED"), isNull(), eq("任务会话已失效，请重新发起"));
-    verify(taskMapper, never()).finishTask(eq(activeId), any(), any(), any());
+    assertEquals("FAILED", recovery.tasks.findTask("task_orphan", "user-1").getStatus());
+    assertEquals("AWAITING_CONFIRM", recovery.tasks.findTask(activeId, "user-1").getStatus());
   }
 
   @Test
@@ -459,7 +444,7 @@ class AgentTaskServiceTest {
         Runnable::run, new ObjectMapper());
     AgentTaskService service2 = new AgentTaskService(
         realEngine, registry, authService, taskMapper, auditMapper,
-        new ObjectMapper(), ticketService, Runnable::run);
+        new ObjectMapper(), ticketService, Runnable::run, confirmations);
 
     service2.create(session, "带时间戳任务");
 

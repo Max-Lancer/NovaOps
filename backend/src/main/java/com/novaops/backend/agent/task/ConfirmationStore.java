@@ -1,0 +1,162 @@
+package com.novaops.backend.agent.task;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.novaops.backend.agent.engine.model.EngineState.WaitingSnapshot;
+import com.novaops.backend.agent.task.mapper.AgentTaskMapper;
+import com.novaops.backend.agent.task.model.AgentTaskStepRecord;
+import com.novaops.backend.common.exception.BusinessException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/** Only pending decisions can be resumed. A consumed decision is a receipt, never a retry instruction. */
+@Service
+public class ConfirmationStore {
+  private static final int SCHEMA = 1;
+  private final JdbcTemplate db;
+  private final TransactionTemplate tx;
+  private final ObjectMapper json;
+  private final AgentTaskMapper tasks;
+
+  public ConfirmationStore(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json, AgentTaskMapper tasks) {
+    this.db = db;
+    this.tx = tx;
+    this.json = json;
+    this.tasks = tasks;
+  }
+
+  public void pause(WaitingSnapshot snapshot, AgentTaskStepRecord step) {
+    String state;
+    try {
+      state = json.writeValueAsString(snapshot);
+      step.setObservationJson(json.writeValueAsString(snapshot.preview()));
+      step.setArgsJson(json.writeValueAsString(snapshot.pending().args()));
+    } catch (JsonProcessingException ex) {
+      throw new IllegalStateException("确认快照无法保存");
+    }
+    tx.executeWithoutResult(ignored -> {
+      if (db.update("""
+          update agent_task set status='AWAITING_CONFIRM', updated_at=current_timestamp
+          where id=? and user_id=? and status='RUNNING'
+          """, snapshot.taskId(), snapshot.userId()) != 1) throw conflict();
+      tasks.insertStep(step);
+      db.update("""
+          insert into agent_task_checkpoint(task_id,step_id,schema_version,state_json) values(?,?,?,?)
+          """, snapshot.taskId(), snapshot.stepId(), SCHEMA, state);
+      db.update("""
+          insert into agent_task_confirmation(id,task_id,step_id,user_id,snapshot_hash,status,expires_at)
+          values(?,?,?,?,?,'PENDING',timestampadd(hour,24,current_timestamp(3)))
+          """, snapshot.confirmationId(), snapshot.taskId(), snapshot.stepId(), snapshot.userId(), hash(state));
+    });
+  }
+
+  public WaitingSnapshot pending(String taskId, String userId) {
+    var rows = db.query("""
+        select c.id,c.step_id,c.snapshot_hash,k.state_json,k.schema_version
+        from agent_task_confirmation c join agent_task_checkpoint k
+          on k.task_id=c.task_id and k.step_id=c.step_id
+        join agent_task t on t.id=c.task_id and t.user_id=c.user_id
+        where c.task_id=? and c.user_id=? and t.status='AWAITING_CONFIRM'
+          and c.status='PENDING' and c.expires_at>current_timestamp(3)
+        """, (rs, index) -> {
+      String state = rs.getString("state_json");
+      if (rs.getInt("schema_version") != SCHEMA || !hash(state).equals(rs.getString("snapshot_hash"))) {
+        throw invalid();
+      }
+      try {
+        var snapshot = json.readValue(state, WaitingSnapshot.class);
+        if (!taskId.equals(snapshot.taskId()) || !userId.equals(snapshot.userId())
+            || !rs.getString("id").equals(snapshot.confirmationId())
+            || !rs.getString("step_id").equals(snapshot.stepId()) || snapshot.pending() == null) throw invalid();
+        return snapshot;
+      } catch (JsonProcessingException ex) {
+        throw invalid();
+      }
+    }, taskId, userId);
+    if (rows.size() > 1) throw invalid();
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  public boolean alreadyDecided(String taskId, String userId, String id, boolean approved) {
+    var rows = db.queryForList("""
+        select status from agent_task_confirmation where task_id=? and user_id=? and id=?
+        """, String.class, taskId, userId, id);
+    if (rows.isEmpty()) throw conflict();
+    if ("PENDING".equals(rows.get(0))) return false;
+    if (!decision(approved).equals(rows.get(0))) throw conflict();
+    return true;
+  }
+
+  public boolean decide(WaitingSnapshot snapshot, boolean approved) {
+    return Boolean.TRUE.equals(tx.execute(ignored -> {
+      int changed = db.update("""
+          update agent_task_confirmation set status=?,decided_at=current_timestamp(3)
+          where task_id=? and user_id=? and id=? and step_id=? and status='PENDING'
+            and expires_at>current_timestamp(3)
+          """, decision(approved), snapshot.taskId(), snapshot.userId(), snapshot.confirmationId(), snapshot.stepId());
+      if (changed == 0) {
+        if (alreadyDecided(snapshot.taskId(), snapshot.userId(), snapshot.confirmationId(), approved)) return false;
+        throw conflict();
+      }
+      if (db.update("""
+          update agent_task set status='RUNNING',updated_at=current_timestamp
+          where id=? and user_id=? and status='AWAITING_CONFIRM'
+          """, snapshot.taskId(), snapshot.userId()) != 1) throw conflict();
+      return true;
+    }));
+  }
+
+  public void cancel(String taskId, String userId) {
+    tx.executeWithoutResult(ignored -> {
+      db.update("""
+          update agent_task_confirmation set status='CANCELLED',decided_at=current_timestamp(3)
+          where task_id=? and user_id=? and status='PENDING'
+          """, taskId, userId);
+      tasks.finishTask(taskId, "CANCELLED", null, "用户取消任务");
+    });
+  }
+
+  public List<String> expiredTasks() {
+    return db.queryForList("""
+        select task_id from agent_task_confirmation where status='PENDING'
+          and expires_at<=current_timestamp(3) order by expires_at limit 200
+        """, String.class);
+  }
+
+  public boolean expire(String taskId) {
+    return Boolean.TRUE.equals(tx.execute(ignored -> {
+      if (db.update("""
+          update agent_task_confirmation set status='EXPIRED',decided_at=current_timestamp(3)
+          where task_id=? and status='PENDING' and expires_at<=current_timestamp(3)
+          """, taskId) == 0) return false;
+      tasks.finishTask(taskId, "FAILED", null, "确认已过期，请重新发起");
+      return true;
+    }));
+  }
+
+  static BusinessException conflict() {
+    return new BusinessException(409, "确认请求已处理或已过期");
+  }
+
+  private static BusinessException invalid() {
+    return new BusinessException(409, "确认快照无效或版本不兼容，请重新发起");
+  }
+
+  private static String decision(boolean approved) {
+    return approved ? "APPROVED" : "REJECTED";
+  }
+
+  private static String hash(String state) {
+    try {
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(state.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException(impossible);
+    }
+  }
+}
