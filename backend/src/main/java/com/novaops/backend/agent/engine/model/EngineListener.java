@@ -7,4 +7,14 @@ package com.novaops.backend.agent.engine.model;
 @FunctionalInterface
 public interface EngineListener {
   void onEvent(EngineEvent event);
+
+  /** A durable listener commits the entire step before publishing any part of it. */
+  default void onStep(EngineEvent evidence, EngineEvent step, EngineEvent audit, RunningSnapshot next) {
+    if (evidence != null) onEvent(evidence);
+    onEvent(step);
+    onEvent(audit);
+  }
+
+  default void checkpoint(boolean externalInFlight) {}
+
 }

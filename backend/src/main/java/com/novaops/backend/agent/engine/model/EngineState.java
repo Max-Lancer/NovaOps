@@ -35,6 +35,48 @@ public class EngineState {
   private PlannedStep deniedStep;
 
   private boolean diagnosisNotePlanned;
+  private String replanReason;
+
+  public void replanAfterStep(String reason) {
+    replanReason = reason;
+  }
+
+  public String replanReason() {
+    return replanReason;
+  }
+
+  public String approvedId() {
+    return approvedStep == null ? null : pendingStepId;
+  }
+
+  // Stage the new outcome; do not expose it to the engine until persistence succeeds.
+  public RunningSnapshot afterStep(StepOutcome outcome, String reason) {
+    var completed = new ArrayList<>(outcomes);
+    completed.add(outcome);
+    return new RunningSnapshot(taskId, ctx.userId(), goal, planMade, List.copyOf(remaining),
+        completed, revisions, globalSeq, diagnosis, diagnosisNotePlanned, null, null, reason, false);
+  }
+
+  public RunningSnapshot runningSnapshot(boolean externalInFlight) {
+    return new RunningSnapshot(taskId, ctx.userId(), goal, planMade, List.copyOf(remaining),
+        outcomes(), revisions, globalSeq, diagnosis, diagnosisNotePlanned, approvedId(),
+        deniedStep, replanReason, externalInFlight);
+  }
+
+  public static EngineState resume(RunningSnapshot snapshot, ToolContext context, List<ToolDescriptor> tools) {
+    var state = new EngineState(snapshot.taskId(), snapshot.goal(), context, tools, snapshot.diagnosis());
+    state.planMade = snapshot.planMade();
+    state.remaining.addAll(snapshot.remaining());
+    state.outcomes.addAll(snapshot.outcomes());
+    state.revisions = snapshot.revisions();
+    state.globalSeq = snapshot.globalSeq();
+    state.diagnosisNotePlanned = snapshot.diagnosisNotePlanned();
+    state.pendingStepId = snapshot.approvedId();
+    if (snapshot.approvedId() != null) state.approvedStep = state.remaining.getFirst();
+    state.deniedStep = snapshot.denied();
+    state.replanReason = snapshot.replanReason();
+    return state;
+  }
 
   public EngineState(String taskId, String goal, ToolContext ctx, List<ToolDescriptor> tools) {
     this(taskId, goal, ctx, tools, null);

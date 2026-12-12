@@ -39,6 +39,14 @@ public class AgentTaskSession {
     history.removeIf(event -> "confirm_required".equals(event.type()));
   }
 
+  /** Release old connections when execution is handed back to the durable queue. */
+  synchronized void disconnect() {
+    for (SseEmitter emitter : new ArrayList<>(emitters)) {
+      emitter.complete();
+    }
+    emitters.clear();
+  }
+
   public Future<?> future() {
     return future;
   }
