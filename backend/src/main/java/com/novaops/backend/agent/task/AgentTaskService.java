@@ -321,14 +321,31 @@ public class AgentTaskService {
   }
 
   public void cancel(CurrentSession session, String taskId) {
-    AgentTaskSession agentSession = requireSession(session, taskId);
-    synchronized (agentSession) {
-      if (agentSession.isTerminal()) return;
-      confirmations.cancel(taskId, session.getUserId());
-      agentSession.markTerminal();
-      Future<?> future = agentSession.future();
-      if (future != null) future.cancel(true);
-      agentSession.record(EngineEvent.of("error", 0, Map.of("message", "用户取消任务")));
+    while (true) {
+      var live = sessions.get(taskId);
+      if (live == null) {
+        // 与恢复扫描互斥，且在取消提交前禁止同一任务通过确认接口重建会话。
+        synchronized (this) {
+          live = sessions.computeIfAbsent(taskId, id -> {
+            confirmations.cancel(id, session.getUserId());
+            return null;
+          });
+        }
+        if (live == null) return;
+      }
+      synchronized (live) {
+        if (sessions.get(taskId) != live) continue;
+        if (!live.state().ctx().userId().equals(session.getUserId())) {
+          throw new BusinessException(403, "无权访问该任务");
+        }
+        if (live.isTerminal()) return;
+        confirmations.cancel(taskId, session.getUserId());
+        live.markTerminal();
+        Future<?> future = live.future();
+        if (future != null) future.cancel(true);
+        live.record(EngineEvent.of("error", 0, Map.of("message", "用户取消任务")));
+        return;
+      }
     }
   }
 
@@ -459,6 +476,9 @@ public class AgentTaskService {
         if (snapshot.externalInFlight()) {
           throw new UncertainWriteException("外部工具执行时发生中断，请人工核对");
         }
+        // MCP 首轮发现与启动扫描异步并行，尚未注册不代表远端工具不可用。
+        if (!toolRegistry.remoteDiscoveryComplete()
+            && snapshot.remaining().stream().anyMatch(step -> step.tool().startsWith("mcp_"))) continue;
         if (snapshot.remaining().stream().anyMatch(step -> step.tool().startsWith("mcp_")
             && toolRegistry.find(step.tool()).isEmpty())) {
           throw new UncertainWriteException("恢复时无法确认外部工具可用性，请人工核对");

@@ -2,6 +2,7 @@ package com.novaops.backend.agent.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -101,6 +102,9 @@ public class McpRemoteClient {
         builder.header("Authorization", "Bearer " + token);
       }
       HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+      if (response.statusCode() == 408 || response.statusCode() >= 500) {
+        throw new IOException("远端 MCP 返回 HTTP " + response.statusCode());
+      }
       if (response.statusCode() < 200 || response.statusCode() >= 300) {
         throw new IllegalStateException("远端 MCP 返回 HTTP " + response.statusCode());
       }
@@ -108,8 +112,11 @@ public class McpRemoteClient {
       if (root.hasNonNull("error")) {
         throw new IllegalStateException("远端 MCP 错误: " + root.path("error").path("message").asText("未知"));
       }
+      if ("tools/call".equals(method) && !root.path("result").isObject()) {
+        throw new IOException("远端 MCP 未返回工具结果");
+      }
       return root.path("result");
-    } catch (IllegalStateException | java.io.IOException ex) {
+    } catch (IllegalStateException | IOException ex) {
       throw new IllegalStateException("远端 MCP 调用失败：" + ex.getMessage(), ex);
     } catch (InterruptedException ex) {
       Thread.currentThread().interrupt();

@@ -374,6 +374,40 @@ describe('AgentConsole', () => {
     expect(wrapper.find('.modal-stub').exists()).toBe(false)
   })
 
+  it('follows the original task after a cancellation conflict', async () => {
+    const task = { id: 'task-1', goal: '写备注', status: 'RUNNING', createdAt: '', updatedAt: '' }
+    vi.mocked(streamTaskEvents).mockReturnValueOnce(new Promise(() => {}))
+    vi.mocked(cancelTaskApi).mockRejectedValueOnce({ response: { data: { message: '工单已写入' } } })
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task, steps: [] })
+    const wrapper = await mountConsole()
+    await wrapper.get('textarea').setValue('写备注')
+    await wrapper.findAll('button').find(b => b.text() === '启动任务')!.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '停止')!.trigger('click')
+    await flushPromises()
+    expect(getTaskApi).toHaveBeenCalledWith('task-1')
+    expect(wrapper.text()).toContain('未能停止任务。工单已写入')
+    expect(createTaskApi).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('keeps a queued task cancellable after the stream ends without a result', async () => {
+    const task = { id: 'task-1', goal: '写备注', status: 'RUNNING', createdAt: '', updatedAt: '' }
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task, steps: [] })
+      .mockResolvedValueOnce({ task: { ...task, status: 'CANCELLED', errorText: '用户取消任务' }, steps: [] })
+    const wrapper = await mountConsole()
+    await wrapper.get('textarea').setValue('写备注')
+    await wrapper.findAll('button').find(b => b.text() === '启动任务')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('正在定期查询任务进度')
+    await wrapper.findAll('button').find(b => b.text() === '停止')!.trigger('click')
+    await flushPromises()
+    expect(cancelTaskApi).toHaveBeenCalledExactlyOnceWith('task-1', expect.any(Number))
+    expect(wrapper.text()).toContain('用户取消任务')
+    expect(wrapper.text()).not.toContain('正在定期查询任务进度')
+    wrapper.unmount()
+  })
+
   it('cancels only the ID returned by a stopped create and leaves the newer run active', async () => {
     let resolveStopped!: (data: { taskId: string }) => void
     let finishLatest!: () => void
@@ -382,7 +416,7 @@ describe('AgentConsole', () => {
       .mockReturnValueOnce(new Promise((resolve) => { resolveStopped = resolve }))
       .mockResolvedValueOnce({ taskId: 'latest' })
     vi.mocked(streamTaskEvents)
-      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async (_id, emit) => { emit('result', { summary: '前一次完成' }) })
       .mockReturnValueOnce(new Promise((resolve) => { finishLatest = resolve }))
     const wrapper = await mountConsole()
     const start = async (goal: string) => {

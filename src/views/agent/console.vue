@@ -59,6 +59,9 @@ const recentStatus = (item: AgentTaskDto) =>
   item.id === taskId.value && needsReview.value ? 'NEEDS_REVIEW' : item.status
 const stats = ref<AgentTaskStatsDto | null>(null)
 const viewingHistory = ref(false)
+const pollingNotice = ref('')
+const cancelling = ref('')
+const historyRunning = ref(false)
 
 let currentRun: TaskRun | undefined
 let ticketVersion = 0
@@ -83,7 +86,7 @@ const rememberTask = (id?: string) => {
 let mounted = true
 
 const canSubmit = computed(() =>
-  Boolean(diagnosisTicketId.value || goal.value.trim()) && !running.value && !confirmSubmitting.value && !needsReview.value,
+  Boolean(diagnosisTicketId.value || goal.value.trim()) && !running.value && !confirmSubmitting.value && !needsReview.value && !pollingNotice.value,
 )
 const confirmationOpen = computed(() => active.value && confirmVisible.value && Boolean(confirmInfo.value))
 watch(() => Boolean(confirmInfo.value), (pending) => emit('pendingConfirmationChange', pending))
@@ -97,11 +100,29 @@ const ownsSession = (sessionVersion: number) => mounted && sessionVersion === ge
 const isCurrentRun = (run: TaskRun) =>
   currentRun === run && ownsSession(run.sessionVersion) && !run.controller.signal.aborted
 
-const cancelStoppedRun = async (run: TaskRun) => {
-  if (!run.id || !ownsSession(run.sessionVersion)) return
+// SSE 无终态结束或取消未成功时，以当前用户选中的任务详情跟进，不再发起一次任务。
+type TaskReference = Pick<TaskRun, 'id' | 'sessionVersion'>
+const followTask = (run: TaskReference, notice: string) => {
+  if (!run.id || currentRun || !ownsSession(run.sessionVersion) || taskId.value !== run.id) return
+  if (active.value && linkedTask.value !== run.id) return
+  viewingHistory.value = true
+  pollingNotice.value = notice
+  if (active.value) void openHistory(run.id, true)
+}
+
+const cancelStoppedRun = async (run: TaskReference) => {
+  if (!run.id || !ownsSession(run.sessionVersion) || cancelling.value === run.id) return
+  cancelling.value = run.id
   try {
     await cancelTaskApi(run.id, run.sessionVersion)
-  } catch { /* 任务可能已经结束 */ }
+    if (viewingHistory.value) followTask(run, '正在核对取消结果。')
+  } catch (caught) {
+    const error = caught as { message?: string; response?: { data?: { message?: string } } }
+    const reason = error?.response?.data?.message || error?.message || '请检查任务状态'
+    followTask(run, '未能停止任务。' + reason)
+  } finally {
+    if (cancelling.value === run.id) cancelling.value = ''
+  }
   if (!currentRun && ownsSession(run.sessionVersion)) {
     void refreshRecent()
     void refreshStats()
@@ -183,10 +204,12 @@ const run = async () => {
     stopped: false,
   }
   currentRun = live
+  let terminal = false
   stopHistoryPolling()
   historyRequest++
   running.value = true
   viewingHistory.value = false
+  historyRunning.value = false
   taskId.value = ''
   result.value = ''
   errorText.value = ''
@@ -212,10 +235,12 @@ const run = async () => {
       void openHistory(linkedTask.value)
       return
     }
-    if (!linkedTask.value) void rememberTask(id)
+    if (!linkedTask.value) await rememberTask(id)
     if (!isCurrentRun(live)) return
     await streamTaskEvents(id, (event, data) => {
-      if (isCurrentRun(live)) handleEvent(event, data)
+      if (!isCurrentRun(live)) return
+      if (event === 'result' || event === 'error') terminal = true
+      handleEvent(event, data)
     }, live.controller.signal)
   } catch (caught) {
     if (isCurrentRun(live) && (caught as Error).name !== 'AbortError') {
@@ -226,6 +251,7 @@ const run = async () => {
     if (isCurrentRun(live)) {
       currentRun = undefined
       running.value = false
+      if (!terminal) followTask(live, '实时连接已断开，正在定期查询任务进度。')
       void refreshRecent()
       void refreshStats()
     }
@@ -257,7 +283,12 @@ const onConfirm = async (approved: boolean) => {
 
 const onCancelTask = () => {
   const live = currentRun
-  if (!live) return
+  if (!live) {
+    if ((pollingNotice.value || historyRunning.value) && taskId.value && taskId.value === linkedTask.value) {
+      void cancelStoppedRun({ id: taskId.value, sessionVersion: getAuthSessionVersion() })
+    }
+    return
+  }
   live.stopped = true
   currentRun = undefined
   running.value = false
@@ -286,6 +317,8 @@ const openHistory = async (id: string, refresh = false) => {
   if (running.value) return
   stopHistoryPolling()
   if (taskId.value !== id) {
+    pollingNotice.value = ''
+    historyRunning.value = false
     clearConfirmation()
     if (viewingHistory.value) {
       taskId.value = ''
@@ -298,7 +331,13 @@ const openHistory = async (id: string, refresh = false) => {
   }
   const request = ++historyRequest
   const sessionVersion = getAuthSessionVersion()
-  const isCurrent = () => request === historyRequest && ownsSession(sessionVersion)
+  const isCurrent = () => request === historyRequest && ownsSession(sessionVersion) && linkedTask.value === id
+  const pollLater = (delay: number) => {
+    if (!active.value) return
+    historyTimer = setTimeout(() => {
+      if (active.value && isCurrent()) void openHistory(id, true)
+    }, delay)
+  }
   try {
     const detail = await getTaskApi(id)
     if (!isCurrent()) return
@@ -307,6 +346,7 @@ const openHistory = async (id: string, refresh = false) => {
     goal.value = detail.task.goal
     result.value = detail.task.resultText || ''
     const status = taskDetailStatus(detail)
+    historyRunning.value = status === 'RUNNING'
     needsReview.value = status === 'NEEDS_REVIEW'
     errorText.value = detail.pendingConfirmationError || detail.task.errorText || ''
     planSteps.value = []
@@ -336,14 +376,17 @@ const openHistory = async (id: string, refresh = false) => {
       }
       confirmVisible.value = true
     }
-    if (active.value && linkedTask.value === id &&
-        (status === 'RUNNING' || status === 'AWAITING_CONFIRM')) {
-      historyTimer = setTimeout(() => { void openHistory(id, true) }, 1500)
+    if (status === 'RUNNING' || status === 'AWAITING_CONFIRM') {
+      pollLater(1500)
+    } else if (pollingNotice.value) {
+      pollingNotice.value = ''
+      void refreshRecent()
+      void refreshStats()
     }
   } catch (caught) {
     if (!isCurrent()) return
-    if (refresh && active.value && linkedTask.value === id) {
-      historyTimer = setTimeout(() => { void openHistory(id, true) }, 3000)
+    if (refresh) {
+      pollLater(3000)
     } else {
       errorText.value = (caught as Error).message || '任务详情加载失败'
       message.error(errorText.value)
@@ -365,6 +408,7 @@ watch([diagnosisTicketId, linkedTask, () => route.path], ([ticket, id, path], pr
     confirmSubmitting.value = false
     clearConfirmation()
     viewingHistory.value = false
+    pollingNotice.value = ''
     needsReview.value = false
     taskId.value = ''
     goal.value = ''
@@ -396,7 +440,8 @@ const startNew = () => {
   void rememberTask()
   clearConfirmation()
   viewingHistory.value = false
-  if (needsReview.value) goal.value = ''
+  if (needsReview.value || pollingNotice.value) goal.value = ''
+  pollingNotice.value = ''
   needsReview.value = false
   taskId.value = ''
   result.value = ''
@@ -463,12 +508,13 @@ onBeforeUnmount(() => {
             <a-button type="primary" :loading="running" :disabled="!canSubmit" @click="run">
               {{ running ? '执行中…' : diagnosisTicketId ? '开始诊断' : '启动任务' }}
             </a-button>
-            <a-button v-if="running" danger @click="onCancelTask">停止</a-button>
+            <a-button v-if="running || pollingNotice || (viewingHistory && historyRunning)" :loading="Boolean(taskId && cancelling === taskId)" danger @click="onCancelTask">停止</a-button>
             <a-button v-if="confirmInfo" @click="confirmVisible = true">查看待确认</a-button>
             <a-button v-if="viewingHistory || needsReview" @click="startNew">新建任务</a-button>
           </div>
         </a-card>
 
+        <a-alert v-if="pollingNotice" type="warning" show-icon :message="pollingNotice" class="console-block" />
         <a-alert
           v-if="needsReview"
           type="warning"

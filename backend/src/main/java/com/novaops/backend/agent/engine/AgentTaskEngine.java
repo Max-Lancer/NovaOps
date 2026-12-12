@@ -173,7 +173,7 @@ public class AgentTaskEngine {
           ? diagnosisWithoutEvidence(state) : gateway.summarize(state.goal(), state.outcomes());
       emit(listener, "result", 0, Map.of("summary", summary == null ? "" : summary));
       return EngineResult.completed(summary);
-    } catch (UncertainWriteException ex) {
+    } catch (UncertainWriteException | UncertainMcpCallException ex) {
       emit(listener, "error", 0, Map.of("status", "NEEDS_REVIEW", "message", ex.getMessage()));
       return EngineResult.failed(ex.getMessage());
     } catch (Exception ex) {
@@ -338,6 +338,7 @@ public class AgentTaskEngine {
       return future.get(config.stepTimeout().toMillis(), TimeUnit.MILLISECONDS);
     } catch (TimeoutException ex) {
       future.cancel(true);
+      if (handle.descriptor().name().startsWith("mcp_")) throw new UncertainMcpCallException();
       if (approvedId != null) {
         return writes.readReceipt(state.taskId(), approvedId, handle.descriptor().name(), ctx, args)
             .orElseThrow(() -> new UncertainWriteException("写操作超时，尚未查到成功回执，请核对工单"));
@@ -346,8 +347,10 @@ public class AgentTaskEngine {
     } catch (InterruptedException ex) {
       future.cancel(true);
       Thread.currentThread().interrupt();
+      if (handle.descriptor().name().startsWith("mcp_")) throw new UncertainMcpCallException();
       throw ex;
     } catch (ExecutionException ex) {
+      if (ex.getCause() instanceof UncertainMcpCallException uncertain) throw uncertain;
       if (ex.getCause() instanceof UncertainWriteException uncertain) throw uncertain;
       if (approvedId != null) throw new UncertainWriteException("无法确认写操作结果，请核对工单");
       return ToolResult.failed("工具执行异常：" + rootMessage(ex.getCause() == null ? ex : ex.getCause()));

@@ -28,6 +28,7 @@ class ConfirmationRecoveryTest {
   private final AtomicInteger proposals = new AtomicInteger();
   private final MenuDataResponse menu = new MenuDataResponse();
   private RecoveryDatabase database;
+  private ToolRegistry registry;
 
   ConfirmationRecoveryTest() {
     menu.setPermissions(List.of("agent:task", "ticket:comment"));
@@ -62,7 +63,7 @@ class ConfirmationRecoveryTest {
 
   private AgentTaskService restart(Executor dispatcher) {
     database = new RecoveryDatabase(database.source, false);
-    var registry = new ToolRegistry(List.of(new ReadTicket(), new ReadKb(), new WriteNote()));
+    registry = new ToolRegistry(List.of(new ReadTicket(), new ReadKb(), new WriteNote()));
     var gateway = new TaskModelGateway() {
       private final PlannedStep note = new PlannedStep(2, "ticket.comment",
           Map.of("ticketId", "T1", "content", "已检查"), "记录处置");
@@ -137,6 +138,41 @@ class ConfirmationRecoveryTest {
     new AgentTaskCleanupTask(recovered, 30).sweep();
     assertEquals(1, writes.get());
     assertEquals("DONE", database.tasks.findTask(id, "tester").getStatus());
+  }
+
+  @Test
+  void ownerCanCancelApprovedWorkWithoutALiveSessionBeforeNextScan() {
+    String id = start();
+    var service = restart(command -> { throw new RejectedExecutionException(); });
+    service.confirm(user, id, token(id), true);
+    assertNull(service.sessionIfPresent(id));
+    var other = new CurrentSession("other", "other", "Other");
+    assertThrows(BusinessException.class, () -> service.cancel(other, id));
+    assertNotNull(database.runtime.load(id));
+    service.cancel(user, id);
+    assertEquals("CANCELLED", database.tasks.findTask(id, "tester").getStatus());
+    assertNull(database.runtime.load(id));
+    assertEquals(0, restart().recoverRunningTasks());
+    assertEquals(0, writes.get());
+  }
+
+  @Test
+  void recoveryWaitsForRemoteDiscoveryBeforeDecidingWhetherAToolIsMissing() {
+    var paused = restart(task -> {});
+    String id = (String) paused.create(user, "远端查询").get("taskId");
+    var state = paused.sessionIfPresent(id).state();
+    state.markPlanMade();
+    state.replaceRemaining(List.of(new PlannedStep(1, "mcp_test_read", Map.of(), "查询")));
+    database.runtime.save(state.runningSnapshot(false), () -> {});
+    var service = restart();
+    assertEquals(0, service.recoverRunningTasks());
+    assertEquals("RUNNING", database.tasks.findTask(id, "tester").getStatus());
+    registry.register(new ToolDescriptor("mcp_test_read", "查询", "查询", "",
+        AgentToolCategory.READ, ToolSchema.object().build()), new ReadTicket());
+    registry.finishRemoteDiscovery();
+    assertEquals(1, service.recoverRunningTasks());
+    assertEquals("DONE", database.tasks.findTask(id, "tester").getStatus());
+    assertEquals(1, reads.get());
   }
 
   @Test

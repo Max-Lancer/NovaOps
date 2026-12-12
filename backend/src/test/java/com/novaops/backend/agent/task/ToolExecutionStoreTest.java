@@ -109,6 +109,17 @@ class ToolExecutionStoreTest {
   }
 
   @Test
+  void cancellationCannotEraseCommittedReceiptBeforeStepPersistence() throws Exception {
+    approve(comment, COMMENT);
+    store().execute("task", "step", comment, OWNER, COMMENT);
+    var conflict = assertThrows(BusinessException.class, () -> database.store.cancel("task", "user"));
+    assertEquals(409, conflict.getCode());
+    assertEquals("step", database.runtime.load("task").approvedId());
+    assertEquals("RUNNING", database.tasks.findTask("task", "user").getStatus());
+    assertTrue(store().readReceipt("task", "step", "ticket.comment", OWNER, COMMENT).isPresent());
+  }
+
+  @Test
   void receiptInsertFailureRollsBackBusinessWrite() throws Exception {
     approve(comment, COMMENT);
     database.db.execute("alter table agent_tool_execution add constraint fail_receipt check(task_id <> 'task')");
