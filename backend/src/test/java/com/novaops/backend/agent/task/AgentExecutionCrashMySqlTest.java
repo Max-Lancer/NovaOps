@@ -1,6 +1,7 @@
 package com.novaops.backend.agent.task;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -22,6 +23,7 @@ import com.novaops.backend.agent.engine.model.TaskPlan;
 import com.novaops.backend.auth.dto.MenuDataResponse;
 import com.novaops.backend.auth.model.UserRecord;
 import com.novaops.backend.auth.service.AuthService;
+import com.novaops.backend.common.exception.BusinessException;
 import com.novaops.backend.common.security.CurrentSession;
 import com.novaops.backend.ops.ticket.mapper.TicketMapper;
 import com.novaops.backend.ops.ticket.service.TicketAttachmentStorage;
@@ -82,6 +84,9 @@ class AgentExecutionCrashMySqlTest {
     assertThat(db.audits.listAuditsByTask(taskId)).isEmpty();
 
     var service = service(db, ticketId, Runnable::run, false);
+    assertThat(assertThrows(BusinessException.class, () -> service.cancel(OWNER, taskId)).getCode())
+        .as("已提交的回执必须保留恢复路径").isEqualTo(409);
+    assertThat(db.runtime.load(taskId).approvedId()).isNotNull();
     assertThat(service.recoverRunningTasks()).isEqualTo(1);
     var completed = db.tasks.findTask(taskId, OWNER.getUserId());
     assertThat(completed.getStatus()).isEqualTo("DONE");

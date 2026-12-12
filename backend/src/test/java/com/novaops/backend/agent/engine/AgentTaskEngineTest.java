@@ -498,6 +498,31 @@ class AgentTaskEngineTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
+  void uncertainRemoteCallStopsWithoutReplanning(boolean timeout) {
+    var gateway = new ScriptedGateway();
+    var registry = registry();
+    registry.register(new ToolDescriptor("mcp_test_read", "外部查询", "查询", "",
+        AgentToolCategory.READ, ToolSchema.object().build()), new EchoTool() {
+          @Override
+          public ToolResult execute(ToolContext ctx, Map<String, Object> args, boolean confirmed) {
+            throw new UncertainMcpCallException();
+          }
+        });
+    var state = state(registry, "查询", Set.of());
+    state.markPlanMade();
+    state.replaceRemaining(steps("mcp_test_read"));
+    var engine = new AgentTaskEngine(registry, gateway, new EngineConfig(10, 2, 500, 1, 0),
+        command -> { if (!timeout) command.run(); }, new ObjectMapper(), DIRECT_WRITES);
+    var events = run(engine, state);
+    assertTrue(events.stream().anyMatch(e -> "error".equals(e.type())
+        && "NEEDS_REVIEW".equals(e.payload().get("status"))));
+    assertEquals(0, gateway.replanCalls);
+    assertEquals(0, state.executedCount());
+    assertTrue(gateway.summarizeRequests.isEmpty());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
   void writeTimeoutOnlyUsesCommittedReceiptOtherwiseRequiresReview(boolean committed) {
     var gateway = new ScriptedGateway();
     var registry = registry();

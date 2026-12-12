@@ -17,6 +17,16 @@ public class ToolRegistry {
 
   private final Map<String, ToolHandle> tools = new LinkedHashMap<>();
 
+  private volatile boolean remoteDiscoveryComplete;
+
+  public void finishRemoteDiscovery() {
+    remoteDiscoveryComplete = true;
+  }
+
+  public boolean remoteDiscoveryComplete() {
+    return remoteDiscoveryComplete;
+  }
+
   public ToolRegistry(List<AgentToolExecutor> executors) {
     for (AgentToolExecutor executor : executors) {
       AgentTool annotation = executor.getClass().getAnnotation(AgentTool.class);
@@ -39,7 +49,7 @@ public class ToolRegistry {
     }
   }
 
-  public Optional<ToolHandle> find(String name) {
+  public synchronized Optional<ToolHandle> find(String name) {
     return Optional.ofNullable(tools.get(name));
   }
 
@@ -69,7 +79,7 @@ public class ToolRegistry {
   }
 
   /** 按用户权限过滤后的工具描述（permission 为空视为登录可用）。 */
-  public List<ToolDescriptor> toolsFor(Set<String> permissions) {
+  public synchronized List<ToolDescriptor> toolsFor(Set<String> permissions) {
     return tools.values().stream()
         .map(ToolHandle::descriptor)
         .filter(descriptor -> permitted(descriptor, permissions))
@@ -77,7 +87,7 @@ public class ToolRegistry {
   }
 
   /** MCP 侧只暴露 READ 类工具。 */
-  public List<ToolDescriptor> readableTools() {
+  public synchronized List<ToolDescriptor> readableTools() {
     return tools.values().stream()
         .map(ToolHandle::descriptor)
         .filter(descriptor -> descriptor.category() == AgentToolCategory.READ)

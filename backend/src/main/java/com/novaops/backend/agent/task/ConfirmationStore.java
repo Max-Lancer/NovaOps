@@ -2,6 +2,7 @@ package com.novaops.backend.agent.task;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.novaops.backend.agent.engine.UncertainWriteException;
 import com.novaops.backend.agent.engine.model.EngineState.WaitingSnapshot;
 import com.novaops.backend.agent.engine.model.RunningSnapshot;
 import com.novaops.backend.agent.task.mapper.AgentTaskMapper;
@@ -99,6 +100,7 @@ public class ConfirmationStore {
 
   public boolean decide(WaitingSnapshot snapshot, boolean approved) {
     return Boolean.TRUE.equals(tx.execute(ignored -> {
+      lockTask(snapshot.taskId(), snapshot.userId());
       int changed = db.update("""
           update agent_task_confirmation set status=?,decided_at=current_timestamp(3)
           where task_id=? and user_id=? and id=? and step_id=? and status='PENDING'
@@ -117,12 +119,36 @@ public class ConfirmationStore {
     }));
   }
 
+  // 与写工具共用任务行锁。先锁任务再操作确认记录，避免与批准、过期交错。
+  private String lockTask(String taskId, String userId) {
+    var statuses = db.queryForList("select status from agent_task where id=? and user_id=? for update",
+        String.class, taskId, userId);
+    if (statuses.isEmpty()) throw new BusinessException(404, "任务不存在");
+    return statuses.get(0);
+  }
+
   public void cancel(String taskId, String userId) {
     tx.executeWithoutResult(ignored -> {
-      db.update("""
-          update agent_task_confirmation set status='CANCELLED',decided_at=current_timestamp(3)
-          where task_id=? and user_id=? and status='PENDING'
-          """, taskId, userId);
+      String status = lockTask(taskId, userId);
+      if ("RUNNING".equals(status)) {
+        try {
+          var cursor = runtime.load(taskId);
+          if (cursor != null && cursor.approvedId() != null && !db.queryForList("""
+              select step_id from agent_tool_execution where task_id=? and step_id=?
+              """, String.class, taskId, cursor.approvedId()).isEmpty()) {
+            throw new BusinessException(409, "工单已写入，正在补全步骤和审计，暂时无法取消");
+          }
+        } catch (UncertainWriteException ex) {
+          throw new BusinessException(409, ex.getMessage());
+        }
+      } else if ("AWAITING_CONFIRM".equals(status)) {
+        db.update("""
+            update agent_task_confirmation set status='CANCELLED',decided_at=current_timestamp(3)
+            where task_id=? and user_id=? and status='PENDING'
+            """, taskId, userId);
+      } else {
+        return;
+      }
       runtime.remove(taskId);
       tasks.finishTask(taskId, "CANCELLED", null, "用户取消任务");
     });
@@ -137,6 +163,8 @@ public class ConfirmationStore {
 
   public boolean expire(String taskId) {
     return Boolean.TRUE.equals(tx.execute(ignored -> {
+      if (!db.queryForList("select status from agent_task where id=? for update",
+          String.class, taskId).equals(List.of("AWAITING_CONFIRM"))) return false;
       if (db.update("""
           update agent_task_confirmation set status='EXPIRED',decided_at=current_timestamp(3)
           where task_id=? and status='PENDING' and expires_at<=current_timestamp(3)
