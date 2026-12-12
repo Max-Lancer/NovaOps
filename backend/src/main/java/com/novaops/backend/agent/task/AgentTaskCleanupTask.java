@@ -8,8 +8,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * 任务会话不跨重启保留，重启后 DB 里 RUNNING/AWAITING_CONFIRM 的记录会成为孤儿；
- * 本任务周期性把它们置为 FAILED（有活跃内存会话的任务不会被误杀）。
+ * 分别处理已过期的人工确认和失去内存会话的旧任务，保留未过期的持久化确认点。
  */
 @Component
 public class AgentTaskCleanupTask {
