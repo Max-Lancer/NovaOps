@@ -78,8 +78,15 @@ export const confirmTaskApi = (id: string, confirmationId: string, approved: boo
 export const cancelTaskApi = (id: string, authSessionVersion?: number) =>
   request.post<null>(`/agent/tasks/${id}/cancel`, undefined, { authSessionVersion })
 
+export interface AgentTaskDetail {
+  task: AgentTaskDto
+  steps: AgentTaskStepDto[]
+  pendingConfirmation?: AgentTaskPendingConfirmation | null
+  pendingConfirmationError?: string
+}
+
 export const getTaskApi = (id: string) =>
-  request.get<{ task: AgentTaskDto; steps: AgentTaskStepDto[]; pendingConfirmation?: AgentTaskPendingConfirmation | null }>(`/agent/tasks/${id}`)
+  request.get<AgentTaskDetail>(`/agent/tasks/${id}`)
 
 export const listTasksApi = () => request.get<AgentTaskDto[]>('/agent/tasks')
 

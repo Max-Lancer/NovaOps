@@ -27,6 +27,17 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class AgentTaskEngineTest {
+  private static final ApprovedToolExecutor DIRECT_WRITES = new ApprovedToolExecutor() {
+    public ToolResult execute(String taskId, String stepId, ToolHandle handle, ToolContext ctx, Map<String, Object> args) {
+      return handle.executor().execute(ctx, args, true);
+    }
+
+    public java.util.Optional<ToolResult> readReceipt(String taskId, String stepId, String tool,
+        ToolContext ctx, Map<String, Object> args) {
+      return java.util.Optional.empty();
+    }
+  };
+
 
   // ---------- 假工具 ----------
 
@@ -201,7 +212,7 @@ class AgentTaskEngineTest {
     var evidence = ToolResult.ok(Map.of("chunks", List.of(Map.of("chunkId", "vpn-guide"))));
     var note = new DiagnosisNoteTool();
     var registry = new ToolRegistry(List.of(new DiagnosisReadTool(), new DiagnosisKbTool(evidence), note));
-    var engine = new AgentTaskEngine(registry, gateway, config(6, 1, 1000, 0), null, new ObjectMapper());
+    var engine = new AgentTaskEngine(registry, gateway, config(6, 1, 1000, 0), null, new ObjectMapper(), DIRECT_WRITES);
     var permissions = Set.of("kb:view");
     var state = new EngineState("task-d", "诊断工单 T-A", new ToolContext("u", "tester", permissions, true),
         registry.toolsFor(permissions), new TicketDiagnosis("T-A", List.of(
@@ -241,7 +252,7 @@ class AgentTaskEngineTest {
     var state = new EngineState("task-d", "诊断工单 T-A",
         new ToolContext("u", "tester", permissions, true), registry.toolsFor(permissions),
         new TicketDiagnosis("T-A", reads));
-    var engine = new AgentTaskEngine(registry, gateway, config(6, 1, 1000, 0), null, new ObjectMapper());
+    var engine = new AgentTaskEngine(registry, gateway, config(6, 1, 1000, 0), null, new ObjectMapper(), DIRECT_WRITES);
 
     var events = run(engine, state);
 
@@ -305,7 +316,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = registry();
     EngineState state = state(registry, "做两件事", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     List<EngineEvent> events = run(engine, state);
 
@@ -327,7 +338,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = registry();
     EngineState state = state(registry, "用不存在的工具", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     run(engine, state);
 
@@ -345,7 +356,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = registry();
     EngineState state = state(registry, "越权尝试", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     EngineResult result = engine.run(state, event -> { });
 
@@ -362,7 +373,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = registry();
     EngineState state = state(registry, "步数超限", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(2, 2, 2000, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(2, 2, 2000, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     EngineResult result = engine.run(state, event -> { });
 
@@ -378,7 +389,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = registry();
     EngineState state = state(registry, "计划失败", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     EngineResult result = engine.run(state, event -> { });
 
@@ -394,7 +405,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = registry();
     EngineState state = state(registry, "空结果", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     run(engine, state);
 
@@ -410,7 +421,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = registry();
     EngineState state = state(registry, "超大观察", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 200, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 200, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     List<EngineEvent> events = run(engine, state);
 
@@ -427,7 +438,7 @@ class AgentTaskEngineTest {
     gateway.plans.add(TaskPlan.of(steps("test.huge")));
     ToolRegistry registry = registry();
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 200, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 200, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
     EngineState state = state(registry, "需要完整证据", Set.of());
 
     EngineResult result = engine.run(state, event -> {
@@ -464,7 +475,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = new ToolRegistry(List.of(new EchoTool(), writeTool));
     EngineState state = state(registry, "写操作", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     List<EngineEvent> firstRun = run(engine, state);
     assertEquals(EngineResult.Phase.AWAITING_CONFIRMATION, lastPhase(firstRun));
@@ -485,6 +496,67 @@ class AgentTaskEngineTest {
     assertTrue(state.outcomes().get(0).confirmed());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void uncertainRemoteCallStopsWithoutReplanning(boolean timeout) {
+    var gateway = new ScriptedGateway();
+    var registry = registry();
+    registry.register(new ToolDescriptor("mcp_test_read", "外部查询", "查询", "",
+        AgentToolCategory.READ, ToolSchema.object().build()), new EchoTool() {
+          @Override
+          public ToolResult execute(ToolContext ctx, Map<String, Object> args, boolean confirmed) {
+            throw new UncertainMcpCallException();
+          }
+        });
+    var state = state(registry, "查询", Set.of());
+    state.markPlanMade();
+    state.replaceRemaining(steps("mcp_test_read"));
+    var engine = new AgentTaskEngine(registry, gateway, new EngineConfig(10, 2, 500, 1, 0),
+        command -> { if (!timeout) command.run(); }, new ObjectMapper(), DIRECT_WRITES);
+    var events = run(engine, state);
+    assertTrue(events.stream().anyMatch(e -> "error".equals(e.type())
+        && "NEEDS_REVIEW".equals(e.payload().get("status"))));
+    assertEquals(0, gateway.replanCalls);
+    assertEquals(0, state.executedCount());
+    assertTrue(gateway.summarizeRequests.isEmpty());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void writeTimeoutOnlyUsesCommittedReceiptOtherwiseRequiresReview(boolean committed) {
+    var gateway = new ScriptedGateway();
+    var registry = registry();
+    var state = state(registry, "确认超时", Set.of());
+    state.markPlanMade();
+    state.beginConfirmation(steps("test.write").get(0), "confirmed");
+    state.confirmApproved();
+    var receipts = new ApprovedToolExecutor() {
+      int checks;
+      public ToolResult execute(String taskId, String stepId, ToolHandle handle, ToolContext ctx, Map<String, Object> args) {
+        throw new AssertionError("超时后不应重新派发");
+      }
+      public java.util.Optional<ToolResult> readReceipt(String id, String stepId, String tool,
+          ToolContext ctx, Map<String, Object> args) {
+        checks++;
+        if (checks == 2 && committed) return java.util.Optional.of(ToolResult.ok(Map.of("done", true)));
+        return java.util.Optional.empty();
+      }
+    };
+    var engine = new AgentTaskEngine(registry, gateway, new EngineConfig(10, 2, 500, 1, 0),
+        command -> {}, new ObjectMapper(), receipts);
+    var events = run(engine, state);
+    assertEquals(2, receipts.checks);
+    assertEquals(0, gateway.replanCalls);
+    assertEquals(committed ? 1 : 0, state.executedCount());
+    if (committed) {
+      assertEquals(EngineResult.Phase.COMPLETED, lastPhase(events));
+    } else {
+      assertTrue(events.stream().anyMatch(e -> "error".equals(e.type())
+          && "NEEDS_REVIEW".equals(e.payload().get("status"))));
+      assertTrue(gateway.summarizeRequests.isEmpty());
+    }
+  }
+
   @Test
   void deniedWriteIsSkippedThenReplanned() {
     ScriptedGateway gateway = new ScriptedGateway();
@@ -493,7 +565,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = new ToolRegistry(List.of(new EchoTool(), new WriteTool()));
     EngineState state = state(registry, "拒绝写操作", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     List<EngineEvent> firstRun = run(engine, state);
     assertEquals(EngineResult.Phase.AWAITING_CONFIRMATION, lastPhase(firstRun));
@@ -518,7 +590,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = registry();
     EngineState state = state(registry, "违约工具", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     EngineResult result = engine.run(state, event -> { });
 
@@ -544,7 +616,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = registry();
     EngineState state = state(registry, "重规划版本", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     List<EngineEvent> events = run(engine, state);
 
@@ -565,7 +637,7 @@ class AgentTaskEngineTest {
     ToolRegistry registry = registry();
     EngineState state = state(registry, "时间戳", Set.of());
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper());
+        registry, gateway, config(10, 2, 2000, 1), Runnable::run, new ObjectMapper(), DIRECT_WRITES);
 
     List<EngineEvent> events = run(engine, state);
 
@@ -589,7 +661,7 @@ class AgentTaskEngineTest {
       command.run();
     };
     AgentTaskEngine engine = new AgentTaskEngine(
-        registry, gateway, config(10, 2, 2000, 1), rejectingThenDelegatingRunner, new ObjectMapper());
+        registry, gateway, config(10, 2, 2000, 1), rejectingThenDelegatingRunner, new ObjectMapper(), DIRECT_WRITES);
 
     List<EngineEvent> events = run(engine, state);
 

@@ -54,6 +54,7 @@ public class McpRemoteToolBridge {
             server.getName(), server.getEndpoint(), ex.getMessage());
       }
     }
+    toolRegistry.finishRemoteDiscovery();
   }
 
   /** 供测试复用：返回成功注册的工具数。 */

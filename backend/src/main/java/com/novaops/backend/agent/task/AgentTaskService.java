@@ -4,7 +4,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.novaops.backend.agent.engine.AgentTaskEngine;
 import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolRegistry;
+import com.novaops.backend.agent.engine.UncertainWriteException;
 import com.novaops.backend.agent.engine.model.EngineEvent;
+import com.novaops.backend.agent.engine.model.EngineListener;
+import com.novaops.backend.agent.engine.model.EngineResult;
+import com.novaops.backend.agent.engine.model.RunningSnapshot;
 import com.novaops.backend.agent.engine.model.EngineState;
 import com.novaops.backend.agent.engine.model.PlannedStep;
 import com.novaops.backend.agent.engine.model.TicketDiagnosis;
@@ -15,7 +19,8 @@ import com.novaops.backend.agent.task.model.AgentAuditRecord;
 import com.novaops.backend.agent.task.model.AgentTaskRecord;
 import com.novaops.backend.agent.task.model.AgentTaskStepRecord;
 import com.novaops.backend.agent.task.model.AgentTaskEvidenceRecord;
-import com.novaops.backend.auth.dto.MenuDataResponse;
+import com.novaops.backend.agent.engine.AgentToolCategory;
+import com.novaops.backend.agent.engine.model.EngineState.WaitingSnapshot;
 import com.novaops.backend.auth.service.AuthService;
 import com.novaops.backend.common.exception.BusinessException;
 import com.novaops.backend.common.security.CurrentSession;
@@ -39,12 +44,13 @@ import org.springframework.stereotype.Service;
 
 /**
  * 任务型 Agent 的编排服务：任务生命周期（创建/流式/确认/取消）、
- * 事件广播、步骤与审计持久化。任务会话保存在内存（不跨重启）。
+ * 事件广播、步骤与审计持久化。待确认任务从数据库按需重建，内存只持有当前执行和连接。
  */
 @Service
 public class AgentTaskService {
 
   private static final Logger log = LoggerFactory.getLogger(AgentTaskService.class);
+  private static final Set<String> DIAGNOSIS_TOOLS = Set.of("ticket.detail", "asset.detail", "kb.search", "ticket.comment");
   private static final int MAX_SESSIONS = 100;
 
   private final AgentTaskEngine engine;
@@ -53,6 +59,8 @@ public class AgentTaskService {
   private final AgentTaskMapper taskMapper;
   private final AgentAuditMapper auditMapper;
   private final ObjectMapper objectMapper;
+  private final ConfirmationStore confirmations;
+  private final RuntimeStore runtime;
   private final Executor taskExecutor;
   private final TicketService ticketService;
   private final Map<String, AgentTaskSession> sessions = new ConcurrentHashMap<>();
@@ -66,7 +74,10 @@ public class AgentTaskService {
       AgentAuditMapper auditMapper,
       ObjectMapper objectMapper,
       TicketService ticketService,
-      @Qualifier("agentTaskExecutor") Executor taskExecutor) {
+      @Qualifier("agentTaskExecutor") Executor taskExecutor, ConfirmationStore confirmations,
+      RuntimeStore runtime) {
+    this.runtime = runtime;
+    this.confirmations = confirmations;
     this.engine = engine;
     this.toolRegistry = toolRegistry;
     this.authService = authService;
@@ -87,7 +98,7 @@ public class AgentTaskService {
     var ticket = ticketService.detail(session, ticketId);
     Set<String> permissions = Set.copyOf(authService.menu(session).getPermissions());
     var tools = toolRegistry.toolsFor(permissions).stream()
-        .filter(tool -> Set.of("ticket.detail", "asset.detail", "kb.search", "ticket.comment").contains(tool.name()))
+        .filter(tool -> DIAGNOSIS_TOOLS.contains(tool.name()))
         .toList();
     var allowed = tools.stream().map(tool -> tool.name()).collect(java.util.stream.Collectors.toSet());
     if (!allowed.contains("ticket.detail")) {
@@ -129,39 +140,95 @@ public class AgentTaskService {
     record.setUserId(session.getUserId());
     record.setGoal(goal);
     record.setStatus("RUNNING");
-    taskMapper.insertTask(record);
-    submit(session, state, agentSession);
+    try {
+      runtime.save(state.runningSnapshot(false), () -> taskMapper.insertTask(record));
+    } catch (RuntimeException ex) {
+      sessions.remove(state.taskId(), agentSession);
+      throw ex;
+    }
+    submit(session, state, agentSession, false);
     return Map.of("taskId", state.taskId());
   }
 
-  /** 启动/续跑引擎：终态事件先标记会话（让广播正确关闭流），再落库、再广播。 */
-  private void submit(CurrentSession owner, EngineState state, AgentTaskSession agentSession) {
+  /** 启动/续跑引擎：先落库，再标记终态和广播。 */
+  private void submit(CurrentSession owner, EngineState state, AgentTaskSession agentSession, boolean recovering) {
     try {
       FutureTask<Void> future = new FutureTask<>(() -> {
         if (agentSession.isTerminal()) return;
+        boolean interrupted = false;
         try {
-          engine.run(state, incoming -> {
-            synchronized (agentSession) {
-              if (agentSession.isTerminal()) return;
-              recordEvent(owner, state, agentSession, incoming);
-            }
-          });
+          var result = engine.run(state, progressListener(owner, state, agentSession));
+          interrupted = result != null && result.phase() == EngineResult.Phase.FAILED;
         } catch (Exception ex) {
+          interrupted = true;
           synchronized (agentSession) {
             if (agentSession.isTerminal()) return;
-            log.error("agent task execution failed unexpectedly: taskId={}", state.taskId(), ex);
+            log.error("agent task execution failed unexpectedly: taskId={}, type={}", state.taskId(), ex.getClass().getSimpleName());
             recordEvent(owner, state, agentSession, EngineEvent.of(
                 "error", state.nextGlobalSeq(), Map.of("message", "任务执行异常，请重新发起")));
+          }
+        } finally {
+          synchronized (agentSession) {
+            // A newer confirmation may already have replaced this worker's state.
+            if (interrupted && !agentSession.isTerminal() && agentSession.state() == state) {
+              sessions.remove(state.taskId(), agentSession);
+              agentSession.disconnect();
+            }
           }
         }
       }, null);
       agentSession.future(future);
       taskExecutor.execute(future);
     } catch (RejectedExecutionException ex) {
+      if (recovering) {
+        // Startup may discover more tasks than the queue can accept. Preserve the database cursor.
+        sessions.remove(state.taskId(), agentSession);
+        agentSession.disconnect();
+        throw ex;
+      }
+      runtime.finish(state.taskId(), () ->
+          taskMapper.finishTask(state.taskId(), "FAILED", null, "服务繁忙，请稍后重试"));
       agentSession.markTerminal();
-      taskMapper.finishTask(state.taskId(), "FAILED", null, "服务繁忙，请稍后重试");
       throw new BusinessException(429, "智能体服务繁忙，请稍后重试");
     }
+  }
+
+  private EngineListener progressListener(CurrentSession owner, EngineState state, AgentTaskSession live) {
+    return new EngineListener() {
+      @Override
+      public void onEvent(EngineEvent event) {
+        synchronized (live) {
+          if (!live.isTerminal()) recordEvent(owner, state, live, event);
+        }
+      }
+
+      @Override
+      public void onStep(EngineEvent evidence, EngineEvent step, EngineEvent audit, RunningSnapshot next) {
+        synchronized (live) {
+          if (live.isTerminal()) return;
+          try {
+            runtime.save(next, () -> {
+              if (evidence != null) persistEvidence(state.taskId(), evidence);
+              persist(owner, state, step);
+              persist(owner, state, audit);
+            });
+          } catch (RuntimeException ex) {
+            log.error("工具步骤提交失败: taskId={}, seq={}", state.taskId(), step.seq());
+            throw new UncertainWriteException("工具步骤未能完整保存，请核对工单和执行回执");
+          }
+          live.record(step);
+          live.record(audit);
+        }
+      }
+
+      @Override
+      public void checkpoint(boolean externalInFlight) {
+        synchronized (live) {
+          if (live.isTerminal()) throw new IllegalStateException("任务已结束");
+          runtime.save(state.runningSnapshot(externalInFlight), () -> {});
+        }
+      }
+    };
   }
 
   private void recordEvent(CurrentSession owner, EngineState state, AgentTaskSession session, EngineEvent incoming) {
@@ -170,10 +237,27 @@ public class AgentTaskService {
       return;
     }
     EngineEvent event = "result".equals(incoming.type()) ? validatedResult(state.taskId(), incoming) : incoming;
-    if ("result".equals(event.type()) || "error".equals(event.type())) {
+    if ("confirm_required".equals(event.type())) {
+      @SuppressWarnings("unchecked")
+      var preview = (Map<String, Object>) event.payload().get("preview");
+      var snapshot = state.snapshot(preview, (String) event.payload().get("title"));
+      var step = stepRecord(state.taskId(), event, "confirm", "AWAITING_CONFIRM");
+      step.setId(snapshot.stepId());
+      step.setRevision(state.revisions());
+      try {
+        confirmations.pause(snapshot, step);
+      } catch (RuntimeException ex) {
+        log.error("确认点事务失败: taskId={}, type={}", state.taskId(), ex.getClass().getSimpleName());
+        throw new IllegalStateException("确认信息保存失败，任务已停止");
+      }
+    } else if ("plan".equals(event.type())) {
+      runtime.save(state.runningSnapshot(false), () -> persist(owner, state, event));
+    } else if ("result".equals(event.type()) || "error".equals(event.type())) {
+      runtime.finish(state.taskId(), () -> persist(owner, state, event));
       session.markTerminal();
+    } else {
+      persist(owner, state, event);
     }
-    persist(owner, state.taskId(), event);
     session.record(event);
   }
 
@@ -184,32 +268,84 @@ public class AgentTaskService {
 
   public Map<String, Object> confirm(
       CurrentSession session, String taskId, String confirmationId, boolean approved) {
+    if (confirmationId == null || confirmationId.isBlank()) throw ConfirmationStore.conflict();
+    var receipt = Map.<String, Object>of("taskId", taskId, "approved", approved);
+    if (confirmations.alreadyDecided(taskId, session.getUserId(), confirmationId, approved)) return receipt;
     AgentTaskSession agentSession = requireSession(session, taskId);
     synchronized (agentSession) {
-      EngineState state = agentSession.state();
-      if (agentSession.isTerminal() || confirmationId == null || !confirmationId.equals(state.pendingConfirmationId())) {
-        throw new BusinessException(409, "确认请求已处理或已过期");
+      var snapshot = confirmations.pending(taskId, session.getUserId());
+      if (agentSession.isTerminal() || snapshot == null || !snapshot.confirmationId().equals(confirmationId)) {
+        if (confirmations.alreadyDecided(taskId, session.getUserId(), confirmationId, approved)) return receipt;
+        throw ConfirmationStore.conflict();
       }
-      taskMapper.updateTaskStatus(taskId, "RUNNING");
+      // Always reconstruct from the committed snapshot, including on the original JVM.
+      EngineState state = restore(session, snapshot);
       if (approved) {
+        var tool = toolRegistry.find(snapshot.pending().tool()).orElseThrow(ConfirmationStore::conflict);
+        if (tool.descriptor().category() != AgentToolCategory.WRITE
+            || !ToolRegistry.permitted(tool.descriptor(), state.ctx().permissions())) {
+          throw new BusinessException(403, "无权执行待确认操作");
+        }
+        if (snapshot.diagnosis() != null) {
+          ticketService.detail(session, snapshot.diagnosis().ticketId());
+        }
         state.confirmApproved();
       } else {
         state.confirmDenied();
       }
-      submit(session, state, agentSession);
+      if (confirmations.decide(snapshot, approved)) {
+        agentSession.resume(state);
+        try {
+          submit(session, state, agentSession, true);
+        } catch (RejectedExecutionException full) {
+          // The decision and its continuation are committed. The next scan will pick it up.
+          log.info("任务已确认，等待执行池空闲: taskId={}", taskId);
+        }
+      }
     }
-    return Map.of("taskId", taskId, "approved", approved);
+    return receipt;
+  }
+
+  private EngineState restore(CurrentSession session, WaitingSnapshot snapshot) {
+    Set<String> permissions = Set.copyOf(authService.menu(session).getPermissions());
+    if (!permissions.contains("agent:task")) throw new BusinessException(403, "无权操作任务");
+    boolean diagnosis = snapshot.diagnosis() != null;
+    var tools = toolRegistry.toolsFor(permissions);
+    if (diagnosis) {
+      tools = tools.stream()
+          .filter(tool -> DIAGNOSIS_TOOLS.contains(tool.name()))
+          .toList();
+    }
+    return EngineState.restore(snapshot,
+        new ToolContext(session.getUserId(), session.getUsername(), permissions, diagnosis), tools);
   }
 
   public void cancel(CurrentSession session, String taskId) {
-    AgentTaskSession agentSession = requireSession(session, taskId);
-    synchronized (agentSession) {
-      if (agentSession.isTerminal()) return;
-      taskMapper.finishTask(taskId, "CANCELLED", null, "用户取消任务");
-      agentSession.markTerminal();
-      Future<?> future = agentSession.future();
-      if (future != null) future.cancel(true);
-      agentSession.record(EngineEvent.of("error", 0, Map.of("message", "用户取消任务")));
+    while (true) {
+      var live = sessions.get(taskId);
+      if (live == null) {
+        // 与恢复扫描互斥，且在取消提交前禁止同一任务通过确认接口重建会话。
+        synchronized (this) {
+          live = sessions.computeIfAbsent(taskId, id -> {
+            confirmations.cancel(id, session.getUserId());
+            return null;
+          });
+        }
+        if (live == null) return;
+      }
+      synchronized (live) {
+        if (sessions.get(taskId) != live) continue;
+        if (!live.state().ctx().userId().equals(session.getUserId())) {
+          throw new BusinessException(403, "无权访问该任务");
+        }
+        if (live.isTerminal()) return;
+        confirmations.cancel(taskId, session.getUserId());
+        live.markTerminal();
+        Future<?> future = live.future();
+        if (future != null) future.cancel(true);
+        live.record(EngineEvent.of("error", 0, Map.of("message", "用户取消任务")));
+        return;
+      }
     }
   }
 
@@ -225,57 +361,24 @@ public class AgentTaskService {
     Map<String, Object> view = new LinkedHashMap<>();
     view.put("task", task);
     view.put("steps", steps);
-    // 挂起确认的确认令牌只存在内存会话里，这里显式回传让前端刷新后仍能恢复确认弹窗
-    Map<String, Object> pending = pendingConfirmationView(taskId, stepRecords);
-    if (pending != null) {
-      view.put("pendingConfirmation", pending);
+    if ("AWAITING_CONFIRM".equals(task.getStatus())) {
+      try {
+        var snapshot = confirmations.pending(taskId, session.getUserId());
+        if (snapshot != null) view.put("pendingConfirmation", pendingView(snapshot));
+      } catch (BusinessException ex) {
+        if (ex.getCode() != 409) throw ex;
+        view.put("pendingConfirmationError", ex.getMessage());
+      }
     }
     return view;
   }
 
-  /** 挂起确认的恢复信息；preview 从步骤表 confirm 记录的 observationJson 恢复。 */
-  private Map<String, Object> pendingConfirmationView(
-      String taskId, List<AgentTaskStepRecord> stepRecords) {
-    AgentTaskSession agentSession = sessions.get(taskId);
-    if (agentSession == null || agentSession.isTerminal()) {
-      return null;
-    }
-    EngineState state = agentSession.state();
-    String confirmationId = state.pendingConfirmationId();
-    var pendingStep = state.pendingStep();
-    if (confirmationId == null || pendingStep == null) {
-      return null;
-    }
-    // 同一任务同时至多一个挂起确认，取最后一条 confirm 记录（listSteps 按 seq 排序）
-    String previewJson = null;
-    for (AgentTaskStepRecord record : stepRecords) {
-      if ("confirm".equals(record.getKind()) && record.getObservationJson() != null) {
-        previewJson = record.getObservationJson();
-      }
-    }
-    Map<String, Object> pending = new LinkedHashMap<>();
-    pending.put("confirmationId", confirmationId);
-    pending.put("tool", pendingStep.tool());
-    pending.put("title", toolRegistry.find(pendingStep.tool())
-        .map(handle -> handle.descriptor().title())
-        .orElse(pendingStep.tool()));
-    pending.put("why", pendingStep.why() == null ? "" : pendingStep.why());
-    pending.put("args", pendingStep.args() == null ? Map.of() : pendingStep.args());
-    pending.put("preview", parsePreview(previewJson));
-    return pending;
-  }
-
-  @SuppressWarnings("unchecked")
-  private Map<String, Object> parsePreview(String previewJson) {
-    if (previewJson == null || previewJson.isBlank()) {
-      return Map.of();
-    }
-    try {
-      Object parsed = objectMapper.readValue(previewJson, Object.class);
-      return parsed instanceof Map ? (Map<String, Object>) parsed : Map.of();
-    } catch (Exception ex) {
-      return Map.of();
-    }
+  private Map<String, Object> pendingView(WaitingSnapshot snapshot) {
+    var step = snapshot.pending();
+    return Map.of("confirmationId", snapshot.confirmationId(), "tool", step.tool(),
+        "title", snapshot.title(), "why", step.why() == null ? "" : step.why(),
+        "args", step.args() == null ? Map.of() : step.args(), "preview", snapshot.preview(),
+        "seq", snapshot.outcomes().size() + 1);
   }
 
   public List<AgentTaskRecord> list(CurrentSession session) {
@@ -362,14 +465,69 @@ public class AgentTaskService {
     return value instanceof Number number ? number.longValue() : 0;
   }
 
+  /** Single instance only. Each task is admitted at most once into this process. */
+  public synchronized int recoverRunningTasks() {
+    int resumed = 0;
+    for (String id : runtime.runningIds()) {
+      if (sessions.containsKey(id)) continue;
+      try {
+        RunningSnapshot snapshot = runtime.load(id);
+        if (snapshot == null) continue;
+        if (snapshot.externalInFlight()) {
+          throw new UncertainWriteException("外部工具执行时发生中断，请人工核对");
+        }
+        // MCP 首轮发现与启动扫描异步并行，尚未注册不代表远端工具不可用。
+        if (!toolRegistry.remoteDiscoveryComplete()
+            && snapshot.remaining().stream().anyMatch(step -> step.tool().startsWith("mcp_"))) continue;
+        if (snapshot.remaining().stream().anyMatch(step -> step.tool().startsWith("mcp_")
+            && toolRegistry.find(step.tool()).isEmpty())) {
+          throw new UncertainWriteException("恢复时无法确认外部工具可用性，请人工核对");
+        }
+        var user = authService.requireEnabledUser(snapshot.userId());
+        var owner = new CurrentSession(user.getId(), user.getUsername(), user.getDisplayName());
+        var permissions = Set.copyOf(authService.menu(owner).getPermissions());
+        if (!permissions.contains("agent:task")) throw new BusinessException(403, "无任务权限");
+        boolean diagnosis = snapshot.diagnosis() != null;
+        if (diagnosis) ticketService.detail(owner, snapshot.diagnosis().ticketId());
+        var allowed = toolRegistry.toolsFor(permissions);
+        if (diagnosis) allowed = allowed.stream().filter(t -> DIAGNOSIS_TOOLS.contains(t.name())).toList();
+        var state = EngineState.resume(snapshot,
+            new ToolContext(owner.getUserId(), owner.getUsername(), permissions, diagnosis), allowed);
+        var live = new AgentTaskSession(id, state);
+        if (sessions.putIfAbsent(id, live) != null) continue;
+        submit(owner, state, live, true);
+        resumed++;
+      } catch (RejectedExecutionException full) {
+        break;
+      } catch (UncertainWriteException ex) {
+        taskMapper.finishTask(id, "NEEDS_REVIEW", null, ex.getMessage());
+      } catch (BusinessException ex) {
+        taskMapper.finishTask(id, "NEEDS_REVIEW", null, "任务恢复时用户或业务条件发生变化，请人工核对");
+      } catch (RuntimeException ex) {
+        log.error("任务恢复未完成，保留检查点: taskId={}, type={}", id, ex.getClass().getSimpleName());
+      }
+    }
+    return resumed;
+  }
+
   /**
-   * TTL 清扫：把超过阈值仍处非终态、且内存会话已不存在的任务置为 FAILED
-   * （服务重启后 RUNNING/AWAITING_CONFIRM 记录的兜底回收）。返回清扫数量。
+   * 按数据库时间过期确认。无待确认记录的失效任务仍使用原清理策略。
    */
   public int sweepStaleTasks(java.time.Duration staleThreshold) {
     java.time.LocalDateTime cutoff = java.time.LocalDateTime.now().minus(staleThreshold);
     List<String> staleIds = taskMapper.findStaleTaskIds(cutoff);
     int swept = 0;
+    for (String id : confirmations.expiredTasks()) {
+      if (!confirmations.expire(id)) continue;
+      swept++;
+      var live = sessions.get(id);
+      if (live != null) {
+        synchronized (live) {
+          live.markTerminal();
+          live.record(EngineEvent.of("error", 0, Map.of("message", "确认已过期，请重新发起")));
+        }
+      }
+    }
     for (String taskId : staleIds) {
       // 有活跃内存会话的任务（运行中或挂起确认）不误杀
       if (sessions.containsKey(taskId)) {
@@ -382,7 +540,13 @@ public class AgentTaskService {
   }
 
   private AgentTaskSession requireSession(CurrentSession session, String taskId) {
-    AgentTaskSession agentSession = sessions.get(taskId);
+    AgentTaskSession agentSession = sessions.computeIfAbsent(taskId, id -> {
+      var snapshot = confirmations.pending(id, session.getUserId());
+      if (snapshot == null) return null;
+      var restored = new AgentTaskSession(id, restore(session, snapshot));
+      restored.record(EngineEvent.of("confirm_required", snapshot.outcomes().size() + 1, pendingView(snapshot)));
+      return restored;
+    });
     if (agentSession == null) {
       throw new BusinessException(404, "任务会话不存在或已失效");
     }
@@ -398,31 +562,32 @@ public class AgentTaskService {
   }
 
   /** 事件持久化：步骤/审计落库，终态回写任务表（广播由会话处理）。 */
-  private void persist(CurrentSession owner, String taskId, EngineEvent event) {
+  private void persist(CurrentSession owner, EngineState state, EngineEvent event) {
+    String taskId = state.taskId();
     try {
       switch (event.type()) {
         case "plan" -> taskMapper.updatePlanJson(taskId, toJson(event.payload().get("steps")));
-        case "step" -> taskMapper.insertStep(stepRecord(taskId, event, "tool", "DONE"));
-        case "confirm_required" -> {
-          taskMapper.insertStep(stepRecord(taskId, event, "confirm", "AWAITING_CONFIRM"));
-          taskMapper.updateTaskStatus(taskId, "AWAITING_CONFIRM");
-        }
+        case "step" -> taskMapper.insertStep(stepRecord(taskId, event, "tool", String.valueOf(event.payload().get("status"))));
         case "result" -> {
           String reportStatus = Boolean.FALSE.equals(event.payload().get("validationPassed"))
               ? "FAILED" : "DONE";
-          taskMapper.insertStep(stepRecord(taskId, event, "summary", reportStatus));
+          var summary = stepRecord(taskId, event, "summary", reportStatus);
+          summary.setSeq(state.executedCount() + 1);
+          taskMapper.insertStep(summary);
           taskMapper.finishTask(taskId, "DONE",
               String.valueOf(event.payload().get("summary")), null);
         }
         case "error" -> taskMapper.finishTask(
-            taskId, "FAILED", null, String.valueOf(event.payload().get("message")));
+            taskId, "NEEDS_REVIEW".equals(event.payload().get("status")) ? "NEEDS_REVIEW" : "FAILED",
+            null, String.valueOf(event.payload().get("message")));
         case "audit" -> auditMapper.insertAudit(auditRecord(owner, taskId, event));
         default -> {
           // 引擎后续若新增事件类型，未落库也不影响流式
         }
       }
     } catch (Exception ex) {
-      log.warn("agent task event persistence failed: taskId={}, type={}", taskId, event.type(), ex);
+      log.error("agent task event persistence failed: taskId={}, type={}", taskId, event.type());
+      throw new IllegalStateException("任务事件保存失败");
     }
   }
 
@@ -462,8 +627,8 @@ public class AgentTaskService {
     record.setUserId(owner.getUserId());
     record.setSource("task");
     record.setToolName((String) payload.get("tool"));
-    record.setArgsDigest(toJson(payload.get("args")));
-    record.setResultDigest(String.valueOf(payload.get("observation")));
+    record.setArgsDigest(StringUtils.truncateByCodePoints(toJson(payload.get("args")), 2000));
+    record.setResultDigest(StringUtils.truncateByCodePoints(String.valueOf(payload.get("observation")), 2000));
     record.setWriteOperation(Boolean.TRUE.equals(payload.get("write")));
     record.setConfirmed(payload.get("confirmed") == null ? null
         : Boolean.TRUE.equals(payload.get("confirmed")));

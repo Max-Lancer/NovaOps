@@ -2,6 +2,9 @@ package com.novaops.backend.agent.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import com.novaops.backend.agent.engine.UncertainMcpCallException;
 
 import com.novaops.backend.agent.engine.ToolRegistry;
 import com.novaops.backend.agent.engine.ToolResult;
@@ -127,6 +130,20 @@ class McpRemoteBridgeTest {
     assertTrue(result.payload().toString().contains("找到 3 条搜索结果"));
     assertEquals("web_search", lastToolCallName);
     assertTrue(lastToolCallArgs.contains("novaops"));
+  }
+
+  @Test
+  void gatewayTimeoutDoesNotBecomeAnOrdinaryToolFailure() {
+    server.createContext("/timeout", exchange -> {
+      exchange.getRequestBody().readAllBytes();
+      exchange.sendResponseHeaders(504, -1);
+      exchange.close();
+    });
+    var remote = enabledServer();
+    remote.setEndpoint("http://127.0.0.1:" + fixedPort() + "/timeout");
+    var executor = new McpRemoteToolExecutor(McpServerConfig.of(remote, client), "web_search", Map.of());
+    assertThrows(UncertainMcpCallException.class,
+        () -> executor.execute(new ToolContext("u-1", "tester", Set.of()), Map.of(), false));
   }
 
   private int fixedPort() {

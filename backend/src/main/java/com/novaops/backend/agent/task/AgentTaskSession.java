@@ -10,12 +10,12 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 /**
  * 一次任务运行的内存会话：引擎状态 + 事件历史 + 已附着的 SSE 连接。
  * 事件由引擎线程直接推送给所有连接（与既有 chat SSE 同一线程模型）；
- * 流断开后可重新附着并回放历史。会话不跨重启保留。
+ * 流断开后可重新附着。进程重启后只重建待确认事件，历史从详情读取。
  */
 public class AgentTaskSession {
 
   private final String taskId;
-  private final EngineState state;
+  private volatile EngineState state;
   private final List<EngineEvent> history = new ArrayList<>();
   private final List<SseEmitter> emitters = new ArrayList<>();
   private volatile Future<?> future;
@@ -32,6 +32,19 @@ public class AgentTaskSession {
 
   public EngineState state() {
     return state;
+  }
+
+  synchronized void resume(EngineState restored) {
+    state = restored;
+    history.removeIf(event -> "confirm_required".equals(event.type()));
+  }
+
+  /** Release old connections when execution is handed back to the durable queue. */
+  synchronized void disconnect() {
+    for (SseEmitter emitter : new ArrayList<>(emitters)) {
+      emitter.complete();
+    }
+    emitters.clear();
   }
 
   public Future<?> future() {

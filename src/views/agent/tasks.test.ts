@@ -37,7 +37,7 @@ const stubs = {
   'a-card': { props: ['title'], template: '<div><slot name="title" />{{ title }}<slot /></div>' },
   'a-button': { props: ['loading'], template: '<button @click="$emit(\'click\', $event)"><slot /></button>' },
   'a-tag': { template: '<span><slot /></span>' },
-  'a-alert': { template: '<div class="alert-stub"><slot name="message" />{{ message }}</div>', props: ['message'] },
+  'a-alert': { template: '<div class="alert-stub"><slot name="message" />{{ message }}{{ description }}</div>', props: ['message', 'description'] },
   'a-empty': { template: '<div class="empty-stub">{{ description }}</div>', props: ['description'] },
   'a-list': {
     props: ['dataSource'],
@@ -105,6 +105,38 @@ describe('AgentTasks', () => {
 
     expect(wrapper.findAll('.task-item')).toHaveLength(1)
     expect(wrapper.text()).toContain('转派 VPN 工单')
+  })
+
+  it('filters review tasks and keeps them out of the rerun path', async () => {
+    const { listTasksApi, getTaskApi, createTaskApi } = await api()
+    const review = { ...failedTask, id: 'check', status: 'NEEDS_REVIEW', errorText: '无法确定备注是否已写入' }
+    vi.mocked(listTasksApi).mockResolvedValueOnce([doneTask, failedTask, review])
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task: review, steps: [] })
+    const wrapper = await mountTasks()
+    await wrapper.findAll('.filter-chips button').find(button => button.text() === '待人工核对')!.trigger('click')
+    expect(wrapper.findAll('.task-item')).toHaveLength(1)
+    expect(wrapper.get('.task-meta').text()).toContain('待人工核对')
+    expect(wrapper.find('.task-rerun').exists()).toBe(false)
+    await wrapper.get('.task-item').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.alert-stub').attributes('type')).toBe('warning')
+    expect(wrapper.get('.alert-stub').text()).toContain('无法确定备注是否已写入')
+    expect(createTaskApi).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('reports a corrupt confirmation in the detail even when the list has a stale status', async () => {
+    const { listTasksApi, getTaskApi } = await api()
+    const task = { ...doneTask, status: 'AWAITING_CONFIRM' }
+    vi.mocked(listTasksApi).mockResolvedValueOnce([task])
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task, steps: [], pendingConfirmationError: '确认记录损坏' })
+    const wrapper = await mountTasks()
+    await wrapper.get('.task-item').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.alert-stub').text()).toContain('确认记录损坏')
+    expect(wrapper.get('.task-meta').text()).toContain('待人工核对')
+    expect(wrapper.find('.task-rerun').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('shows step timeline and audit details of a selected task', async () => {
