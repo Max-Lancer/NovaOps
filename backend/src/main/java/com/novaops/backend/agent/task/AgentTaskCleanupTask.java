@@ -4,12 +4,14 @@ import java.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * 任务会话不跨重启保留，重启后 DB 里 RUNNING/AWAITING_CONFIRM 的记录会成为孤儿；
- * 本任务周期性把它们置为 FAILED（有活跃内存会话的任务不会被误杀）。
+ * 分别处理已过期的人工确认和失去内存会话的旧任务，保留未过期的持久化确认点。
  */
 @Component
 public class AgentTaskCleanupTask {
@@ -26,9 +28,21 @@ public class AgentTaskCleanupTask {
     this.staleMinutes = staleMinutes;
   }
 
+  @EventListener(ApplicationReadyEvent.class)
+  public void resumeOnStartup() {
+    try {
+      int count = taskService.recoverRunningTasks();
+      log.info("agent tasks resumed on startup: {}", count);
+    } catch (DataAccessException ex) {
+      log.warn("启动恢复扫描失败，检查数据库连接和 Agent 迁移，定时任务将再次扫描: {}",
+          ex.getClass().getSimpleName());
+    }
+  }
+
   @Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
   public void sweep() {
     try {
+      taskService.recoverRunningTasks();
       int swept = taskService.sweepStaleTasks(Duration.ofMinutes(staleMinutes));
       if (swept > 0) {
         log.info("agent task cleanup: swept {} stale task(s)", swept);

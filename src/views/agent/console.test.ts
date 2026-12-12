@@ -64,7 +64,7 @@ const stubs = {
   'a-tag': { template: '<span><slot /></span>' },
   'a-collapse': { template: '<div><slot /></div>' },
   'a-collapse-panel': { template: '<div><slot /></div>' },
-  'a-alert': { template: '<div class="alert-stub"><slot name="message" />{{ message }}</div>', props: ['message'] },
+  'a-alert': { template: '<div class="alert-stub"><slot name="message" />{{ message }}{{ description }}</div>', props: ['message', 'description'] },
   'a-modal': {
     props: ['open'],
     template: '<div class="modal-stub" v-if="open"><slot /><slot name="footer" /></div>',
@@ -168,6 +168,58 @@ describe('AgentConsole', () => {
     await flushPromises()
 
     expect(wrapper.get('.alert-stub').text()).toContain('已达最大步数上限')
+  })
+
+  it('blocks resubmission and clears confirmation when live execution needs review', async () => {
+    streamScripts.push([
+      ['confirm_required', { confirmationId: 'old', title: '已失效确认' }],
+      ['error', { status: 'NEEDS_REVIEW', message: '备注写入结果不明确' }],
+    ])
+    const wrapper = await mountConsole()
+    await wrapper.get('textarea').setValue('写入工单备注')
+    const start = wrapper.findAll('button').find(button => button.text() === '启动任务')!
+    await start.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.modal-stub').exists()).toBe(false)
+    expect(wrapper.get('.alert-stub').text()).toContain('待人工核对')
+    expect(wrapper.get('.alert-stub').text()).toContain('备注写入结果不明确')
+    expect(start.attributes('disabled')).toBeDefined()
+    await start.trigger('click')
+    expect(createTaskApi).toHaveBeenCalledTimes(1)
+    await wrapper.findAll('button').find(button => button.text() === '新建任务')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('textarea').element.value).toBe('')
+    expect(wrapper.find('.alert-stub').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([
+    { status: 'NEEDS_REVIEW', errorText: '请检查工单备注', pendingConfirmationError: undefined },
+    { status: 'AWAITING_CONFIRM', errorText: '', pendingConfirmationError: '确认记录损坏' },
+  ])('stops polling and keeps history visible for $status requiring review', async detail => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const task = { id: 'check', goal: '添加备注', createdAt: '', updatedAt: '', ...detail }
+    vi.mocked(listTasksApi).mockResolvedValueOnce([{ ...task }])
+    vi.mocked(getTaskApi).mockResolvedValueOnce({
+      task,
+      pendingConfirmationError: detail.pendingConfirmationError,
+      pendingConfirmation: { confirmationId: 'stale', tool: 'ticket.comment', title: '已失效确认' },
+      steps: [{ id: 's1', seq: 1, kind: 'tool', toolName: 'ticket.detail', status: 'DONE',
+        argsJson: null, observationJson: '已读取工单', createdAt: '' }],
+    })
+    const wrapper = await mountConsole('/agent/console?taskId=check')
+    try {
+      expect(wrapper.get('.alert-stub').text()).toContain(detail.pendingConfirmationError || detail.errorText)
+      expect(wrapper.find('.modal-stub').exists()).toBe(false)
+      expect(wrapper.find('.timeline-stub').exists()).toBe(true)
+      expect(wrapper.get('.recent-item').text()).toContain('待人工核对')
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(getTaskApi).toHaveBeenCalledTimes(1)
+      expect(confirmTaskApi).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('submits a pinned ticket diagnosis from the workbench', async () => {
@@ -322,6 +374,40 @@ describe('AgentConsole', () => {
     expect(wrapper.find('.modal-stub').exists()).toBe(false)
   })
 
+  it('follows the original task after a cancellation conflict', async () => {
+    const task = { id: 'task-1', goal: '写备注', status: 'RUNNING', createdAt: '', updatedAt: '' }
+    vi.mocked(streamTaskEvents).mockReturnValueOnce(new Promise(() => {}))
+    vi.mocked(cancelTaskApi).mockRejectedValueOnce({ response: { data: { message: '工单已写入' } } })
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task, steps: [] })
+    const wrapper = await mountConsole()
+    await wrapper.get('textarea').setValue('写备注')
+    await wrapper.findAll('button').find(b => b.text() === '启动任务')!.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '停止')!.trigger('click')
+    await flushPromises()
+    expect(getTaskApi).toHaveBeenCalledWith('task-1')
+    expect(wrapper.text()).toContain('未能停止任务。工单已写入')
+    expect(createTaskApi).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('keeps a queued task cancellable after the stream ends without a result', async () => {
+    const task = { id: 'task-1', goal: '写备注', status: 'RUNNING', createdAt: '', updatedAt: '' }
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task, steps: [] })
+      .mockResolvedValueOnce({ task: { ...task, status: 'CANCELLED', errorText: '用户取消任务' }, steps: [] })
+    const wrapper = await mountConsole()
+    await wrapper.get('textarea').setValue('写备注')
+    await wrapper.findAll('button').find(b => b.text() === '启动任务')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('正在定期查询任务进度')
+    await wrapper.findAll('button').find(b => b.text() === '停止')!.trigger('click')
+    await flushPromises()
+    expect(cancelTaskApi).toHaveBeenCalledExactlyOnceWith('task-1', expect.any(Number))
+    expect(wrapper.text()).toContain('用户取消任务')
+    expect(wrapper.text()).not.toContain('正在定期查询任务进度')
+    wrapper.unmount()
+  })
+
   it('cancels only the ID returned by a stopped create and leaves the newer run active', async () => {
     let resolveStopped!: (data: { taskId: string }) => void
     let finishLatest!: () => void
@@ -330,7 +416,7 @@ describe('AgentConsole', () => {
       .mockReturnValueOnce(new Promise((resolve) => { resolveStopped = resolve }))
       .mockResolvedValueOnce({ taskId: 'latest' })
     vi.mocked(streamTaskEvents)
-      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async (_id, emit) => { emit('result', { summary: '前一次完成' }) })
       .mockReturnValueOnce(new Promise((resolve) => { finishLatest = resolve }))
     const wrapper = await mountConsole()
     const start = async (goal: string) => {

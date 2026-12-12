@@ -48,6 +48,7 @@ public class AgentTaskEngine {
   private final EngineConfig config;
   private final Executor toolRunner;
   private final ObjectMapper objectMapper;
+  private final ApprovedToolExecutor writes;
 
   public AgentTaskEngine(
       ToolRegistry registry,
@@ -55,7 +56,8 @@ public class AgentTaskEngine {
       EngineConfig config,
       @org.springframework.beans.factory.annotation.Qualifier("agentToolExecutor")
       Executor toolRunner,
-      ObjectMapper objectMapper) {
+      ObjectMapper objectMapper, ApprovedToolExecutor writes) {
+    this.writes = writes;
     this.registry = registry;
     this.gateway = gateway;
     this.config = config;
@@ -74,17 +76,12 @@ public class AgentTaskEngine {
         StepOutcome outcome = new StepOutcome(
             state.nextGlobalSeq(), denied.tool(), toolTitle(denied.tool()),
             StepOutcome.SKIPPED, "用户拒绝执行该操作，未产生任何变更", true, false);
-        state.addOutcome(outcome);
-        emit(listener, "step", outcome.seq(), Map.of(
-            "seq", outcome.seq(), "tool", outcome.tool(), "title", outcome.title(),
-            "status", outcome.status(), "observation", outcome.observation(),
-            "args", safeArgs(denied.args()), "revision", state.revisions()));
-        emit(listener, "audit", outcome.seq(),
-            auditPayload(denied, outcome, false, false));
-        ReplanOutcome replan = tryReplan(state, listener, "用户拒绝了一次写操作");
-        if (replan == ReplanOutcome.ABORTED) {
-          return fail(state, listener, "用户拒绝后无法继续：模型判断剩余目标无法达成");
-        }
+        completeStep(state, listener, denied, outcome, null, false, "用户拒绝了一次写操作");
+      }
+
+      if (state.replanReason() != null
+          && tryReplan(state, listener, state.replanReason()) == ReplanOutcome.ABORTED) {
+        return failedDigest(state, listener);
       }
 
       if (state.pendingStep() != null) {
@@ -113,25 +110,31 @@ public class AgentTaskEngine {
         }
         PlannedStep step = state.pollNextStep();
 
+        String approvedId = state.approvedId();
+        boolean confirmed = state.consumeApproval(step);
+        if (approvedId != null && !confirmed) throw new UncertainWriteException("确认步骤不匹配，请人工核对");
+        var cached = confirmed ? writes.readReceipt(state.taskId(), approvedId, step.tool(), state.ctx(), step.args())
+            : java.util.Optional.<ToolResult>empty();
         var handle = registry.find(step.tool());
         if (handle.isEmpty()) {
-          if (!handleFailure(state, listener, step,
-              "工具不存在：" + step.tool() + "，已拦截", false)) {
+          if (confirmed) throw new UncertainWriteException("已批准的工具不存在，请核对执行结果");
+          if (!handleFailure(state, listener, step, "工具不存在：" + step.tool() + "，已拦截", false)) {
             return failedDigest(state, listener);
           }
           continue;
         }
         var descriptor = handle.get().descriptor();
-        if (!ToolRegistry.permitted(descriptor, state.ctx().permissions())) {
-          if (!handleFailure(state, listener, step,
-              "权限不足，调用已拦截：" + step.tool(), false)) {
+        if (cached.isEmpty() && !ToolRegistry.permitted(descriptor, state.ctx().permissions())) {
+          if (confirmed) return fail(state, listener, "写操作权限已撤销，已停止任务");
+          if (!handleFailure(state, listener, step, "权限不足，调用已拦截：" + step.tool(), false)) {
             return failedDigest(state, listener);
           }
           continue;
         }
-
-        boolean confirmed = state.consumeApproval(step);
-        ToolResult result = invoke(handle.get(), state.ctx(), step.args(), confirmed);
+        // Remote MCP tools have no local transaction or durable receipt.
+        if (step.tool().startsWith("mcp_")) listener.checkpoint(true);
+        ToolResult result = cached.isPresent() ? cached.get()
+            : invoke(handle.get(), state, step.args(), approvedId);
 
         if (descriptor.category() == AgentToolCategory.WRITE && !confirmed
             && result.status() == ToolResult.Status.OK) {
@@ -157,39 +160,45 @@ public class AgentTaskEngine {
         }
 
         StepOutcome outcome = toOutcome(state, descriptor, step, result, confirmed);
-        if (result.status() == ToolResult.Status.OK) {
-          // 在展示截断之前同步保存完整工具返回；失败时不能继续生成无证据报告。
-          emit(listener, "evidence", outcome.seq(), Map.of(
-              "id", outcome.evidenceId(),
-              "tool", step.tool(), "observation", toJson(result.payload()),
-              "confirmed", confirmed));
-        }
-        state.addOutcome(outcome);
-        emit(listener, "step", outcome.seq(), Map.of(
-            "seq", outcome.seq(), "tool", outcome.tool(), "title", outcome.title(),
-            "status", outcome.status(), "observation", outcome.observation(),
-            "args", safeArgs(step.args()), "revision", state.revisions()));
-        emit(listener, "audit", outcome.seq(),
-            auditPayload(step, outcome, true, confirmed));
-
-        if (result.status() == ToolResult.Status.FAILED
-            || result.status() == ToolResult.Status.EMPTY) {
-          ReplanOutcome replan = tryReplan(state, listener,
-              result.message() == null ? "步骤未产生结果" : result.message());
-          if (replan == ReplanOutcome.ABORTED) {
-            return failedDigest(state, listener);
-          }
-          // EXHAUSTED（重规划额度用尽）则继续执行剩余计划，总结时如实报告
+        String reason = result.status() == ToolResult.Status.OK ? null
+            : (result.message() == null ? "步骤未产生结果" : result.message());
+        completeStep(state, listener, step, outcome, result, true, reason);
+        if (reason != null && tryReplan(state, listener, reason) == ReplanOutcome.ABORTED) {
+          return failedDigest(state, listener);
         }
       }
 
+      listener.checkpoint(false);
       String summary = state.diagnosis() != null && !hasKnowledgeEvidence(state)
           ? diagnosisWithoutEvidence(state) : gateway.summarize(state.goal(), state.outcomes());
       emit(listener, "result", 0, Map.of("summary", summary == null ? "" : summary));
       return EngineResult.completed(summary);
+    } catch (UncertainWriteException | UncertainMcpCallException ex) {
+      emit(listener, "error", 0, Map.of("status", "NEEDS_REVIEW", "message", ex.getMessage()));
+      return EngineResult.failed(ex.getMessage());
     } catch (Exception ex) {
+      // Shutdown interrupts leave the last committed cursor intact. User cancellation is persisted separately.
+      if (ex instanceof InterruptedException || Thread.currentThread().isInterrupted()) {
+        Thread.currentThread().interrupt();
+        return EngineResult.failed("执行中断，保留检查点");
+      }
       return fail(state, listener, "任务执行异常：" + rootMessage(ex));
     }
+  }
+
+  private void completeStep(EngineState state, EngineListener listener, PlannedStep step,
+      StepOutcome outcome, ToolResult result, boolean allowed, String replanReason) {
+    EngineEvent evidence = outcome.evidenceId() == null ? null : EngineEvent.of("evidence", outcome.seq(), Map.of(
+        "id", outcome.evidenceId(), "tool", step.tool(), "observation", toJson(result.payload()),
+        "confirmed", outcome.confirmed()));
+    var display = EngineEvent.of("step", outcome.seq(), Map.of(
+        "seq", outcome.seq(), "tool", outcome.tool(), "title", outcome.title(),
+        "status", outcome.status(), "observation", outcome.observation(),
+        "args", safeArgs(step.args()), "revision", state.revisions()));
+    var audit = EngineEvent.of("audit", outcome.seq(), auditPayload(step, outcome, allowed, outcome.confirmed()));
+    listener.onStep(evidence, display, audit, state.afterStep(outcome, replanReason));
+    state.addOutcome(outcome);
+    state.replanAfterStep(replanReason);
   }
 
   private boolean appendDiagnosisNote(EngineState state, EngineListener listener) {
@@ -256,6 +265,7 @@ public class AgentTaskEngine {
 
   private ReplanOutcome tryReplan(EngineState state, EngineListener listener, String reason)
       throws Exception {
+    state.replanAfterStep(null);
     if (state.diagnosis() != null || state.revisions() >= config.maxRevisions()) {
       return ReplanOutcome.EXHAUSTED;
     }
@@ -284,13 +294,7 @@ public class AgentTaskEngine {
     StepOutcome outcome = new StepOutcome(
         state.nextGlobalSeq(), step.tool(), toolTitle(step.tool()),
         StepOutcome.FAILED, observation, false, false);
-        state.addOutcome(outcome);
-        emit(listener, "step", outcome.seq(), Map.of(
-            "seq", outcome.seq(), "tool", outcome.tool(), "title", outcome.title(),
-            "status", outcome.status(), "observation", observation,
-            "args", safeArgs(step.args()), "revision", state.revisions()));
-        emit(listener, "audit", outcome.seq(),
-            auditPayload(step, outcome, executed, false));
+    completeStep(state, listener, step, outcome, null, executed, observation);
     ReplanOutcome replan = tryReplan(state, listener, observation);
     return replan != ReplanOutcome.ABORTED;
   }
@@ -314,9 +318,12 @@ public class AgentTaskEngine {
         observation, descriptor.category() == AgentToolCategory.WRITE, confirmed, evidenceId);
   }
 
-  private ToolResult invoke(ToolHandle handle, ToolContext ctx, Map<String, Object> args, boolean confirmed)
+  private ToolResult invoke(ToolHandle handle, EngineState state, Map<String, Object> args, String approvedId)
       throws Exception {
-    Callable<ToolResult> call = () -> handle.executor().execute(ctx, args, confirmed);
+    ToolContext ctx = state.ctx();
+    Callable<ToolResult> call = approvedId == null
+        ? () -> handle.executor().execute(ctx, args, false)
+        : () -> writes.execute(state.taskId(), approvedId, handle, ctx, args);
     if (toolRunner == null) {
       return call.call();
     }
@@ -331,12 +338,21 @@ public class AgentTaskEngine {
       return future.get(config.stepTimeout().toMillis(), TimeUnit.MILLISECONDS);
     } catch (TimeoutException ex) {
       future.cancel(true);
+      if (handle.descriptor().name().startsWith("mcp_")) throw new UncertainMcpCallException();
+      if (approvedId != null) {
+        return writes.readReceipt(state.taskId(), approvedId, handle.descriptor().name(), ctx, args)
+            .orElseThrow(() -> new UncertainWriteException("写操作超时，尚未查到成功回执，请核对工单"));
+      }
       return ToolResult.failed("工具执行超时（>" + config.stepTimeoutSeconds() + "s）");
     } catch (InterruptedException ex) {
       future.cancel(true);
       Thread.currentThread().interrupt();
+      if (handle.descriptor().name().startsWith("mcp_")) throw new UncertainMcpCallException();
       throw ex;
     } catch (ExecutionException ex) {
+      if (ex.getCause() instanceof UncertainMcpCallException uncertain) throw uncertain;
+      if (ex.getCause() instanceof UncertainWriteException uncertain) throw uncertain;
+      if (approvedId != null) throw new UncertainWriteException("无法确认写操作结果，请核对工单");
       return ToolResult.failed("工具执行异常：" + rootMessage(ex.getCause() == null ? ex : ex.getCause()));
     }
   }

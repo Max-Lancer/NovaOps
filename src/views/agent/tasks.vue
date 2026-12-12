@@ -13,10 +13,11 @@ import type { TaskStepView } from '@/components/agent/TaskTimeline.vue'
 import TaskTimeline from '@/components/agent/TaskTimeline.vue'
 import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
 import { parseStepObservation, stepSpanText } from '@/utils/taskStep'
+import { reviewMessage, taskDetailStatus, taskStatusColor, taskStatusLabel } from './taskStatus'
 
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
 
-const STATUS_FILTERS = ['ALL', 'RUNNING', 'AWAITING_CONFIRM', 'DONE', 'FAILED', 'CANCELLED'] as const
+const STATUS_FILTERS = ['ALL', 'RUNNING', 'AWAITING_CONFIRM', 'NEEDS_REVIEW', 'DONE', 'FAILED', 'CANCELLED'] as const
 
 const tasks = ref<AgentTaskDto[]>([])
 const statusFilter = ref<string>('ALL')
@@ -42,9 +43,6 @@ const filteredTasks = computed(() =>
     ? tasks.value
     : tasks.value.filter((task) => task.status === statusFilter.value),
 )
-
-const statusTag = (status: string) =>
-  status === 'DONE' ? 'success' : status === 'FAILED' ? 'error' : 'processing'
 
 const formatTime = (value: string | null) =>
   value ? value.replace('T', ' ').slice(0, 19) : '—'
@@ -73,9 +71,11 @@ const loadDetail = async (id: string) => {
     getTaskAuditsApi(id).catch(() => [] as AgentTaskAuditDto[]),
   ])
   selectedId.value = id
-  detailTask.value = detail.task
+  const status = taskDetailStatus(detail)
+  detailTask.value = { ...detail.task, status }
+  tasks.value = tasks.value.map(task => task.id === id ? { ...task, status } : task)
   result.value = detail.task.resultText || ''
-  errorText.value = detail.task.errorText || ''
+  errorText.value = detail.pendingConfirmationError || detail.task.errorText || ''
   executed.value = detail.steps
     .filter((step) => step.kind === 'tool' || step.kind === 'summary')
     .map(toStepView)
@@ -124,7 +124,14 @@ const onStreamEvent = (event: string, data: Record<string, unknown>) => {
     result.value = String(data.summary || '')
     resultAt.value = at
   }
-  if (event === 'error') errorText.value = String(data.message || '任务失败')
+  if (event === 'error') {
+    if (data.status === 'NEEDS_REVIEW' && detailTask.value) {
+      detailTask.value.status = 'NEEDS_REVIEW'
+      errorText.value = String(data.message || '')
+    } else {
+      errorText.value = String(data.message || '任务失败')
+    }
+  }
   if (event === 'confirm_required') {
     // 重跑如果撞上写操作确认：工作台才有确认上下文，这里提示后停止流
     message.warning('重跑的任务包含写操作，请在工作台确认后继续')
@@ -133,7 +140,7 @@ const onStreamEvent = (event: string, data: Record<string, unknown>) => {
 }
 
 const rerun = async (task: AgentTaskDto) => {
-  if (rerunning.value) return
+  if (rerunning.value || task.status !== 'FAILED') return
   rerunning.value = true
   controller = new AbortController()
   try {
@@ -173,7 +180,7 @@ onBeforeUnmount(() => controller?.abort())
               :class="{ active: statusFilter === item }"
               @click="statusFilter = item"
             >
-              {{ item === 'ALL' ? '全部' : item }}
+              {{ item === 'ALL' ? '全部' : taskStatusLabel(item) }}
             </button>
           </div>
           <a-empty v-if="!filteredTasks.length" description="没有符合条件的任务" />
@@ -186,7 +193,7 @@ onBeforeUnmount(() => controller?.abort())
               >
                 <div class="task-goal">{{ item.goal }}</div>
                 <div class="task-meta">
-                  <a-tag :color="statusTag(item.status)">{{ item.status }}</a-tag>
+                  <a-tag :color="taskStatusColor(item.status)">{{ taskStatusLabel(item.status) }}</a-tag>
                   <span class="task-time">{{ formatTime(item.createdAt) }}</span>
                 </div>
                 <div v-if="item.status === 'FAILED'" class="task-rerun">
@@ -201,7 +208,15 @@ onBeforeUnmount(() => controller?.abort())
       <div class="tasks-main">
         <a-empty v-if="!detailTask" description="从左侧选择一个任务查看详情" />
         <template v-else>
-          <a-alert v-if="errorText" type="error" show-icon :message="errorText" class="tasks-block" />
+          <a-alert
+            v-if="detailTask.status === 'NEEDS_REVIEW'"
+            type="warning"
+            show-icon
+            :message="reviewMessage"
+            :description="errorText || undefined"
+            class="tasks-block"
+          />
+          <a-alert v-else-if="errorText" type="error" show-icon :message="errorText" class="tasks-block" />
           <a-card v-if="executed.length" class="tasks-card" :bordered="false" title="执行过程">
             <TaskTimeline :steps="executed" />
           </a-card>

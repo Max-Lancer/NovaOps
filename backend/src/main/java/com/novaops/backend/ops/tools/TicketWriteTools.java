@@ -32,6 +32,17 @@ public final class TicketWriteTools {
   private TicketWriteTools() {
   }
 
+  /** 绑定预览时解析的用户 ID，避免等待或重启期间姓名、账号映射变化而误派。 */
+  public static ToolResult executeApproved(AgentToolExecutor tool, ToolContext ctx,
+      Map<String, Object> args, Map<String, Object> preview) {
+    if (tool instanceof TicketActionTool action && action.requireAssignee()) {
+      String assigneeId = ToolArgs.asString(preview, "assigneeId");
+      if (assigneeId == null) return ToolResult.failed("原确认缺少目标用户 ID，请重新发起");
+      return action.execute(ctx, args, true, assigneeId);
+    }
+    return tool.execute(ctx, args, true);
+  }
+
   private static CurrentSession toSession(ToolContext ctx) {
     return new CurrentSession(ctx.userId(), ctx.username(), ctx.username());
   }
@@ -56,6 +67,10 @@ public final class TicketWriteTools {
 
     @Override
     public ToolResult execute(ToolContext ctx, Map<String, Object> args, boolean confirmed) {
+      return execute(ctx, args, confirmed, null);
+    }
+
+    private ToolResult execute(ToolContext ctx, Map<String, Object> args, boolean confirmed, String approvedUserId) {
       String ticketId = ToolArgs.asString(args, "ticketId");
       if (ticketId == null) {
         return ToolResult.failed(missingArg("ticketId"));
@@ -63,7 +78,7 @@ public final class TicketWriteTools {
       String remark = ToolArgs.asString(args, "remark");
       String assigneeInput = ToolArgs.asString(args, "assignee");
       UserOptionResponse assignee = null;
-      if (requireAssignee()) {
+      if (requireAssignee() && approvedUserId == null) {
         if (assigneeInput == null) {
           return ToolResult.failed(missingArg("assignee"));
         }
@@ -84,6 +99,7 @@ public final class TicketWriteTools {
           preview.put("title", detail.getTitle());
           preview.put("currentStatus", detail.getStatus());
           if (assignee != null) {
+            preview.put("assigneeId", assignee.getId());
             preview.put("assignee", assignee.getDisplayName() == null
                 ? assignee.getUsername() : assignee.getDisplayName());
           }
@@ -95,7 +111,7 @@ public final class TicketWriteTools {
         }
         TicketActionRequest request = new TicketActionRequest();
         request.setAction(action());
-        request.setAssigneeId(assignee == null ? null : assignee.getId());
+        request.setAssigneeId(assignee == null ? approvedUserId : assignee.getId());
         request.setRemark(remark);
         TicketDetailResponse updated = ticketService.action(toSession(ctx), ticketId, request);
         return ToolResult.ok(Map.of(

@@ -7,9 +7,10 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-# Markdown 文档：只提交根目录 README，其余一律忽略
+# Markdown 文档：保留根目录 README 和开发规范
 *.md
 !/README.md
+!/AGENTS.md
 
 #前端&打包
 node_modules

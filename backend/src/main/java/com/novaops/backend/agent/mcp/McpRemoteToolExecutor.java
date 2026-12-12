@@ -5,6 +5,8 @@ import com.novaops.backend.agent.engine.AgentToolExecutor;
 import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolResult;
 import com.novaops.backend.agent.engine.ToolSchema;
+import com.novaops.backend.agent.engine.UncertainMcpCallException;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +40,10 @@ public class McpRemoteToolExecutor implements AgentToolExecutor {
       }
       return ToolResult.ok(Map.of("text", textOf(result)));
     } catch (Exception ex) {
+      // McpRemoteClient 保留了传输异常的直接原因。明确的协议和业务错误仍按步骤失败处理。
+      if (ex.getCause() instanceof IOException || ex.getCause() instanceof InterruptedException) {
+        throw new UncertainMcpCallException();
+      }
       return ToolResult.failed("远端工具调用失败：" + ex.getMessage());
     }
   }
