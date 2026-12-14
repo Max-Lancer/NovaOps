@@ -108,6 +108,54 @@ class ConfirmationRecoveryTest {
   }
 
   @Test
+  void staleSessionCannotReportCancellationAfterAnotherWorkerCompleted() {
+    useOptionalMySql();
+    var first = restart();
+    String id = (String) first.create(user, "跨实例取消").get("taskId");
+    var cached = first.sessionIfPresent(id);
+    restart().confirm(user, id, token(id), true);
+    assertEquals("DONE", database.tasks.findTask(id, "tester").getStatus());
+    first.cancel(user, id);
+    assertEquals("DONE", database.tasks.findTask(id, "tester").getStatus());
+    assertFalse(cached.historySnapshot().stream().anyMatch(e -> "error".equals(e.type())
+        && "用户取消任务".equals(e.payload().get("message"))));
+    assertNull(first.sessionIfPresent(id));
+  }
+
+  @Test
+  void lockedFirstTaskDoesNotBlockRecoveryOfOtherTasks() throws Exception {
+    useOptionalMySql();
+    var first = restart(command -> {});
+    String a = (String) first.create(user, "任务一").get("taskId");
+    String b = (String) first.create(user, "任务二").get("taskId");
+    database.expireLease(a);
+    database.expireLease(b);
+    var next = restart();
+    var ids = database.runtime.runningIds();
+    assertEquals(2, ids.size());
+    var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+    try (var connection = database.source.getConnection();
+         var lock = connection.prepareStatement("select status from agent_task where id=? for update")) {
+      connection.setAutoCommit(false);
+      lock.setString(1, ids.get(0));
+      try (var row = lock.executeQuery()) {
+        assertTrue(row.next());
+        var scan = pool.submit(next::recoverRunningTasks);
+        assertEquals(1, scan.get(4, java.util.concurrent.TimeUnit.SECONDS));
+        assertNotNull(database.store.pending(ids.get(1), "tester"));
+        assertEquals("RUNNING", database.tasks.findTask(ids.get(0), "tester").getStatus());
+      } finally {
+        connection.rollback();
+      }
+    } finally {
+      pool.shutdown();
+      pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS);
+      next.cancel(user, a);
+      next.cancel(user, b);
+    }
+  }
+
+  @Test
   void cleanupDropsPromptDecidedByAnotherWorkerAndPreservesNewDecision() {
     var first = restart();
     String id = (String) first.create(user, "跨实例确认").get("taskId");

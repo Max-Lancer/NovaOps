@@ -29,7 +29,10 @@ final class TaskLeaseStore {
 
   ExecutionLease claim(String id) {
     return tx.execute(ignored -> {
-      if (!lockRunning(id) || db.queryForList(
+      // Scanners visit the same candidates in order. Leave busy rows for the next scan.
+      var status = db.queryForList("select status from agent_task where id=? for update skip locked",
+          String.class, id);
+      if (!status.equals(List.of("RUNNING")) || db.queryForList(
           "select task_id from agent_task_runtime where task_id=? for update", String.class, id).isEmpty()) {
         return null;
       }

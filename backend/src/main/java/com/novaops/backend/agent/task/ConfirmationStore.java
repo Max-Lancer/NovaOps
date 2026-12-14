@@ -130,8 +130,9 @@ public class ConfirmationStore {
     return statuses.get(0);
   }
 
-  public void cancel(String taskId, String userId) {
-    tx.executeWithoutResult(ignored -> {
+  /** Only the caller that changed the persisted status may announce cancellation. */
+  public boolean cancel(String taskId, String userId) {
+    return Boolean.TRUE.equals(tx.execute(ignored -> {
       String status = lockTask(taskId, userId);
       if ("RUNNING".equals(status)) {
         try {
@@ -150,12 +151,13 @@ public class ConfirmationStore {
             where task_id=? and user_id=? and status='PENDING'
             """, taskId, userId);
       } else {
-        return;
+        return false;
       }
       runtime.leases().release(taskId);
       runtime.remove(taskId);
       tasks.finishTask(taskId, "CANCELLED", null, "用户取消任务");
-    });
+      return true;
+    }));
   }
 
   /** Another instance may have accepted, cancelled or expired a locally cached prompt. */
