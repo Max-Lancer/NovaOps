@@ -28,6 +28,14 @@ final class RecoveryDatabase {
         new ObjectMapper(), auth, runtime);
   }
 
+  void expireLease(String id) {
+    db.update("update agent_task_lease set lease_until=timestampadd(second,-1,current_timestamp(3)) where task_id=?", id);
+  }
+
+  void makeDue(String id) {
+    db.update("update agent_task_lease set retry_at=timestampadd(second,-1,current_timestamp(3)) where task_id=?", id);
+  }
+
   static RecoveryDatabase fresh() {
     var source = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
         + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
@@ -42,6 +50,7 @@ final class RecoveryDatabase {
         String sql = Files.readString(Path.of("sql/novaops_init.sql"));
         String tables = sql.substring(sql.indexOf("create table agent_task ("), sql.indexOf("create table biz_ticket ("));
         run(tables);
+        run(Files.readString(Path.of("sql/migration_agent_lease.sql")));
         run(Files.readString(Path.of("sql/migration_agent_confirmation.sql")));
         run(Files.readString(Path.of("sql/migration_agent_execution.sql")));
       }

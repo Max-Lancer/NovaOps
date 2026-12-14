@@ -58,12 +58,76 @@ class AgentExecutionCrashMySqlTest {
     assertThat(db.db.queryForObject("select count(*) from agent_task where status='RUNNING'", Integer.class))
         .as("恢复测试需要独占临时库，不能接管其他任务").isZero();
     String ticketId = "crash-test-" + UUID.randomUUID();
+    seedTicket(db, ticketId);
+    verifyCrashRecovery(db, ticketId, temp);
+  }
+
+  private static void seedTicket(RecoveryDatabase db, String ticketId) {
     db.db.update("""
         insert into biz_ticket
           (id,title,description,status,priority,creator_id,assignee_id,created_at,updated_at)
         values (?, '恢复测试', '测试描述', 'processing', 'medium', 'u-admin', ?, now(), now())
         """, ticketId, OWNER.getUserId());
+  }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void delayedWriteIsFencedAfterCancellationOrTakeover(boolean cancel) throws Exception {
+    var db = database();
+    String ticketId = "lease-test-" + UUID.randomUUID();
+    seedTicket(db, ticketId);
+    var entered = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.CountDownLatch(1);
+    var hold = new java.util.concurrent.atomic.AtomicBoolean();
+    var original = service(db, ticketId, command -> {
+      if (hold.get()) {
+        entered.countDown();
+        try {
+          if (!release.await(20, TimeUnit.SECONDS)) throw new AssertionError("写入等待超时");
+        } catch (InterruptedException ex) {
+          throw new AssertionError(ex);
+        }
+      }
+      command.run();
+    }, false);
+    var other = service(database(), ticketId, Runnable::run, false);
+    String id = (String) original.create(OWNER, ticketId).get("taskId");
+    String token = db.store.pending(id, OWNER.getUserId()).confirmationId();
+    hold.set(true);
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      var pending = pool.submit(() -> original.confirm(OWNER, id, token, true));
+      assertTrue(entered.await(10, TimeUnit.SECONDS));
+      db.db.update("update agent_task_lease set lease_until=timestampadd(second,10,current_timestamp(3)) where task_id=?", id);
+      original.heartbeat();
+      assertThat(db.db.queryForObject(
+          "select lease_until>timestampadd(second,40,current_timestamp(3)) from agent_task_lease where task_id=?",
+          Boolean.class, id)).isTrue();
+      assertThat(other.recoverRunningTasks()).isZero();
+      if (cancel) {
+        other.cancel(OWNER, id);
+      } else {
+        db.expireLease(id);
+        assertThat(other.recoverRunningTasks()).isEqualTo(1);
+      }
+      release.countDown();
+      pending.get(20, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+    assertThat(db.tasks.findTask(id, OWNER.getUserId()).getStatus()).isEqualTo(cancel ? "CANCELLED" : "DONE");
+    assertThat(db.tasks.listEvidence(id)).hasSize(cancel ? 0 : 1);
+    assertThat(db.audits.listAuditsByTask(id)).hasSize(cancel ? 0 : 1);
+    if (!cancel) {
+      assertSingleWrite(db, ticketId, id);
+    } else {
+      assertThat(db.db.queryForList("select id from biz_ticket_comment where ticket_id=?", ticketId)).isEmpty();
+      assertThat(db.db.queryForList("select task_id from agent_tool_execution where task_id=?", id)).isEmpty();
+    }
+  }
+
+  private void verifyCrashRecovery(RecoveryDatabase db, String ticketId, Path temp) throws Exception {
     var output = temp.resolve("child.log");
     var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
         "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
@@ -87,7 +151,21 @@ class AgentExecutionCrashMySqlTest {
     assertThat(assertThrows(BusinessException.class, () -> service.cancel(OWNER, taskId)).getCode())
         .as("已提交的回执必须保留恢复路径").isEqualTo(409);
     assertThat(db.runtime.load(taskId).approvedId()).isNotNull();
-    assertThat(service.recoverRunningTasks()).isEqualTo(1);
+    assertThat(service.recoverRunningTasks()).isZero();
+    db.expireLease(taskId);
+    var other = service(database(), ticketId, Runnable::run, false);
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      var barrier = new java.util.concurrent.CyclicBarrier(2);
+      var results = java.util.stream.Stream.of(service, other).map(instance -> pool.submit(() -> {
+        barrier.await(10, TimeUnit.SECONDS);
+        return instance.recoverRunningTasks();
+      })).toList();
+      assertThat(results.get(0).get(30, TimeUnit.SECONDS) + results.get(1).get(30, TimeUnit.SECONDS))
+          .isEqualTo(1);
+    } finally {
+      pool.shutdownNow();
+    }
     var completed = db.tasks.findTask(taskId, OWNER.getUserId());
     assertThat(completed.getStatus()).isEqualTo("DONE");
     assertThat(completed.getResultText()).isEqualTo("备注已写入[证据:" + taskId + ":1]");
@@ -155,7 +233,7 @@ class AgentExecutionCrashMySqlTest {
     var registry = new ToolRegistry(List.of(new TicketWriteTools.TicketCommentTool(tickets)));
     var gateway = new TaskModelGateway() {
       public TaskPlan plan(String goal, List<ToolDescriptor> tools) {
-        if (!crash) throw new AssertionError("恢复时不应重新规划");
+        if (!crash && ticketId.startsWith("crash-test-")) throw new AssertionError("恢复时不应重新规划");
         return TaskPlan.of(List.of(new PlannedStep(1, "ticket.comment",
             Map.of("ticketId", ticketId, "content", "恢复测试备注"), "记录备注")));
       }

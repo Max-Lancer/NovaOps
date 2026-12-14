@@ -2,30 +2,32 @@ package com.novaops.backend.agent.task;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.novaops.backend.agent.engine.AgentTaskEngine;
+import com.novaops.backend.agent.engine.AgentToolCategory;
+import com.novaops.backend.agent.engine.ExecutionLease;
+import com.novaops.backend.agent.engine.TaskRetry;
 import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolRegistry;
 import com.novaops.backend.agent.engine.UncertainWriteException;
 import com.novaops.backend.agent.engine.model.EngineEvent;
 import com.novaops.backend.agent.engine.model.EngineListener;
 import com.novaops.backend.agent.engine.model.EngineResult;
-import com.novaops.backend.agent.engine.model.RunningSnapshot;
+import com.novaops.backend.agent.engine.model.EngineState.WaitingSnapshot;
 import com.novaops.backend.agent.engine.model.EngineState;
 import com.novaops.backend.agent.engine.model.PlannedStep;
+import com.novaops.backend.agent.engine.model.RunningSnapshot;
 import com.novaops.backend.agent.engine.model.TicketDiagnosis;
-import com.novaops.backend.ops.ticket.service.TicketService;
 import com.novaops.backend.agent.task.mapper.AgentAuditMapper;
 import com.novaops.backend.agent.task.mapper.AgentTaskMapper;
 import com.novaops.backend.agent.task.model.AgentAuditRecord;
+import com.novaops.backend.agent.task.model.AgentTaskEvidenceRecord;
 import com.novaops.backend.agent.task.model.AgentTaskRecord;
 import com.novaops.backend.agent.task.model.AgentTaskStepRecord;
-import com.novaops.backend.agent.task.model.AgentTaskEvidenceRecord;
-import com.novaops.backend.agent.engine.AgentToolCategory;
-import com.novaops.backend.agent.engine.model.EngineState.WaitingSnapshot;
 import com.novaops.backend.auth.service.AuthService;
 import com.novaops.backend.common.exception.BusinessException;
 import com.novaops.backend.common.security.CurrentSession;
 import com.novaops.backend.common.util.IdGenerator;
 import com.novaops.backend.common.util.StringUtils;
+import com.novaops.backend.ops.ticket.service.TicketService;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,8 +41,8 @@ import java.util.concurrent.RejectedExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
  * 任务型 Agent 的编排服务：任务生命周期（创建/流式/确认/取消）、
@@ -141,55 +143,99 @@ public class AgentTaskService {
     record.setGoal(goal);
     record.setStatus("RUNNING");
     try {
-      runtime.save(state.runningSnapshot(false), () -> taskMapper.insertTask(record));
+      state.bindLease(runtime.begin(state.runningSnapshot(false), () -> taskMapper.insertTask(record)));
     } catch (RuntimeException ex) {
       sessions.remove(state.taskId(), agentSession);
       throw ex;
     }
-    submit(session, state, agentSession, false);
+    submit(session, state, agentSession);
     return Map.of("taskId", state.taskId());
   }
 
   /** 启动/续跑引擎：先落库，再标记终态和广播。 */
-  private void submit(CurrentSession owner, EngineState state, AgentTaskSession agentSession, boolean recovering) {
-    try {
-      FutureTask<Void> future = new FutureTask<>(() -> {
-        if (agentSession.isTerminal()) return;
-        boolean interrupted = false;
+  private boolean submit(CurrentSession owner, EngineState state, AgentTaskSession live) {
+    ExecutionLease lease = state.ctx().lease();
+    FutureTask<Void> future = new FutureTask<>(() -> {
+      try {
+        if (live.isTerminal()) return;
+        // Time spent queued can exceed a lease. Never run an expired dispatch.
+        runtime.fenced(lease, () -> {});
+        var result = engine.run(state, progressListener(owner, state, live));
+        if (result != null && result.phase() == EngineResult.Phase.FAILED) detach(live, state);
+      } catch (ExecutionLease.Lost lost) {
+        detach(live, state);
+      } catch (TaskRetry retry) {
+        defer(lease, retry.reason(), live, state);
+      } catch (Exception ex) {
         try {
-          var result = engine.run(state, progressListener(owner, state, agentSession));
-          interrupted = result != null && result.phase() == EngineResult.Phase.FAILED;
-        } catch (Exception ex) {
-          interrupted = true;
-          synchronized (agentSession) {
-            if (agentSession.isTerminal()) return;
-            log.error("agent task execution failed unexpectedly: taskId={}, type={}", state.taskId(), ex.getClass().getSimpleName());
-            recordEvent(owner, state, agentSession, EngineEvent.of(
+          TaskRetry.propagate(ex, TaskRetry.Reason.DATABASE);
+          synchronized (live) {
+            if (live.isTerminal() || live.state() != state) return;
+            log.error("任务执行异常: taskId={}, type={}", state.taskId(), ex.getClass().getSimpleName());
+            recordEvent(owner, state, live, EngineEvent.of(
                 "error", state.nextGlobalSeq(), Map.of("message", "任务执行异常，请重新发起")));
           }
+        } catch (TaskRetry retry) {
+          defer(lease, retry.reason(), live, state);
         } finally {
-          synchronized (agentSession) {
-            // A newer confirmation may already have replaced this worker's state.
-            if (interrupted && !agentSession.isTerminal() && agentSession.state() == state) {
-              sessions.remove(state.taskId(), agentSession);
-              agentSession.disconnect();
-            }
+          detach(live, state);
+        }
+      }
+    }, null);
+    live.future(future);
+    try {
+      taskExecutor.execute(future);
+      return true;
+    } catch (RejectedExecutionException full) {
+      defer(lease, TaskRetry.Reason.CAPACITY, live, state);
+      return false;
+    }
+  }
+
+  private void detach(AgentTaskSession live, EngineState state) {
+    synchronized (live) {
+      if (live.state() == state && !live.isTerminal()) {
+        sessions.remove(state.taskId(), live);
+        live.disconnect();
+      }
+    }
+  }
+
+  private void defer(ExecutionLease lease, TaskRetry.Reason reason, AgentTaskSession live, EngineState state) {
+    try {
+      runtime.leases().defer(lease, reason.name(), () -> {
+        var cursor = runtime.load(lease.taskId());
+        boolean review = cursor == null || cursor.externalInFlight() || cursor.approvedId() != null;
+        taskMapper.finishTask(lease.taskId(), review ? "NEEDS_REVIEW" : "FAILED", null,
+            review ? "重试次数已用尽，请核对操作与回执" : "临时故障重试次数已用尽");
+        if (!review) runtime.remove(lease.taskId());
+      });
+    } catch (ExecutionLease.Lost lost) {
+      // Another owner or cancellation won the row lock.
+    } catch (RuntimeException unavailable) {
+      // Cannot record backoff during a database outage. Stop heartbeats so the durable cursor is reclaimable.
+      log.warn("无法提交任务退避，保留检查点: taskId={}", lease.taskId());
+    } finally {
+      if (live != null) detach(live, state);
+    }
+  }
+
+  public void heartbeat() {
+    for (var live : sessions.values()) {
+      var state = live.state();
+      var future = live.future();
+      if (live.isTerminal() || future == null || future.isDone() || state.ctx().lease() == null) continue;
+      try {
+        if (!runtime.leases().renew(state.ctx().lease())) {
+          synchronized (live) {
+            if (live.state() != state || live.isTerminal() || future.isDone()) continue;
+            future.cancel(true);
+            detach(live, state);
           }
         }
-      }, null);
-      agentSession.future(future);
-      taskExecutor.execute(future);
-    } catch (RejectedExecutionException ex) {
-      if (recovering) {
-        // Startup may discover more tasks than the queue can accept. Preserve the database cursor.
-        sessions.remove(state.taskId(), agentSession);
-        agentSession.disconnect();
-        throw ex;
+      } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException ex) {
+        log.warn("任务续租失败，后续提交仍需校验执行权: taskId={}", state.taskId());
       }
-      runtime.finish(state.taskId(), () ->
-          taskMapper.finishTask(state.taskId(), "FAILED", null, "服务繁忙，请稍后重试"));
-      agentSession.markTerminal();
-      throw new BusinessException(429, "智能体服务繁忙，请稍后重试");
     }
   }
 
@@ -207,12 +253,13 @@ public class AgentTaskService {
         synchronized (live) {
           if (live.isTerminal()) return;
           try {
-            runtime.save(next, () -> {
+            runtime.advance(state.ctx().lease(), next, () -> {
               if (evidence != null) persistEvidence(state.taskId(), evidence);
               persist(owner, state, step);
               persist(owner, state, audit);
             });
           } catch (RuntimeException ex) {
+            TaskRetry.propagate(ex, TaskRetry.Reason.DATABASE);
             log.error("工具步骤提交失败: taskId={}, seq={}", state.taskId(), step.seq());
             throw new UncertainWriteException("工具步骤未能完整保存，请核对工单和执行回执");
           }
@@ -225,7 +272,7 @@ public class AgentTaskService {
       public void checkpoint(boolean externalInFlight) {
         synchronized (live) {
           if (live.isTerminal()) throw new IllegalStateException("任务已结束");
-          runtime.save(state.runningSnapshot(externalInFlight), () -> {});
+          runtime.advance(state.ctx().lease(), state.runningSnapshot(externalInFlight), () -> {});
         }
       }
     };
@@ -233,7 +280,7 @@ public class AgentTaskService {
 
   private void recordEvent(CurrentSession owner, EngineState state, AgentTaskSession session, EngineEvent incoming) {
     if ("evidence".equals(incoming.type())) {
-      persistEvidence(state.taskId(), incoming);
+      runtime.fenced(state.ctx().lease(), () -> persistEvidence(state.taskId(), incoming));
       return;
     }
     EngineEvent event = "result".equals(incoming.type()) ? validatedResult(state.taskId(), incoming) : incoming;
@@ -245,18 +292,19 @@ public class AgentTaskService {
       step.setId(snapshot.stepId());
       step.setRevision(state.revisions());
       try {
-        confirmations.pause(snapshot, step);
+        confirmations.pause(state.ctx().lease(), snapshot, step);
       } catch (RuntimeException ex) {
+        TaskRetry.propagate(ex, TaskRetry.Reason.DATABASE);
         log.error("确认点事务失败: taskId={}, type={}", state.taskId(), ex.getClass().getSimpleName());
         throw new IllegalStateException("确认信息保存失败，任务已停止");
       }
     } else if ("plan".equals(event.type())) {
-      runtime.save(state.runningSnapshot(false), () -> persist(owner, state, event));
+      runtime.advance(state.ctx().lease(), state.runningSnapshot(false), () -> persist(owner, state, event));
     } else if ("result".equals(event.type()) || "error".equals(event.type())) {
-      runtime.finish(state.taskId(), () -> persist(owner, state, event));
+      runtime.finish(state.ctx().lease(), () -> persist(owner, state, event));
       session.markTerminal();
     } else {
-      persist(owner, state, event);
+      runtime.fenced(state.ctx().lease(), () -> persist(owner, state, event));
     }
     session.record(event);
   }
@@ -293,14 +341,11 @@ public class AgentTaskService {
       } else {
         state.confirmDenied();
       }
-      if (confirmations.decide(snapshot, approved)) {
+      ExecutionLease lease = confirmations.decide(snapshot, approved);
+      if (lease != null) {
+        state.bindLease(lease);
         agentSession.resume(state);
-        try {
-          submit(session, state, agentSession, true);
-        } catch (RejectedExecutionException full) {
-          // The decision and its continuation are committed. The next scan will pick it up.
-          log.info("任务已确认，等待执行池空闲: taskId={}", taskId);
-        }
+        submit(session, state, agentSession);
       }
     }
     return receipt;
@@ -465,20 +510,24 @@ public class AgentTaskService {
     return value instanceof Number number ? number.longValue() : 0;
   }
 
-  /** Single instance only. Each task is admitted at most once into this process. */
+  /** The query is only a hint. Competing workers must claim before reading a cursor. */
   public synchronized int recoverRunningTasks() {
     int resumed = 0;
     for (String id : runtime.runningIds()) {
-      if (sessions.containsKey(id)) continue;
+      ExecutionLease lease = runtime.leases().claim(id);
+      if (lease == null) continue;
       try {
         RunningSnapshot snapshot = runtime.load(id);
-        if (snapshot == null) continue;
+        if (snapshot == null) throw new ExecutionLease.Lost();
         if (snapshot.externalInFlight()) {
           throw new UncertainWriteException("外部工具执行时发生中断，请人工核对");
         }
         // MCP 首轮发现与启动扫描异步并行，尚未注册不代表远端工具不可用。
         if (!toolRegistry.remoteDiscoveryComplete()
-            && snapshot.remaining().stream().anyMatch(step -> step.tool().startsWith("mcp_"))) continue;
+            && snapshot.remaining().stream().anyMatch(step -> step.tool().startsWith("mcp_"))) {
+          runtime.release(lease);
+          continue;
+        }
         if (snapshot.remaining().stream().anyMatch(step -> step.tool().startsWith("mcp_")
             && toolRegistry.find(step.tool()).isEmpty())) {
           throw new UncertainWriteException("恢复时无法确认外部工具可用性，请人工核对");
@@ -493,18 +542,30 @@ public class AgentTaskService {
         if (diagnosis) allowed = allowed.stream().filter(t -> DIAGNOSIS_TOOLS.contains(t.name())).toList();
         var state = EngineState.resume(snapshot,
             new ToolContext(owner.getUserId(), owner.getUsername(), permissions, diagnosis), allowed);
+        state.bindLease(lease);
         var live = new AgentTaskSession(id, state);
-        if (sessions.putIfAbsent(id, live) != null) continue;
-        submit(owner, state, live, true);
+        evictOldSessions();
+        var previous = sessions.put(id, live);
+        if (previous != null) previous.disconnect();
+        if (!submit(owner, state, live)) break;
         resumed++;
-      } catch (RejectedExecutionException full) {
-        break;
-      } catch (UncertainWriteException ex) {
-        taskMapper.finishTask(id, "NEEDS_REVIEW", null, ex.getMessage());
-      } catch (BusinessException ex) {
-        taskMapper.finishTask(id, "NEEDS_REVIEW", null, "任务恢复时用户或业务条件发生变化，请人工核对");
+      } catch (ExecutionLease.Lost lost) {
+        // Cancelled, expired or already taken over.
       } catch (RuntimeException ex) {
-        log.error("任务恢复未完成，保留检查点: taskId={}, type={}", id, ex.getClass().getSimpleName());
+        try {
+          TaskRetry.propagate(ex, TaskRetry.Reason.DATABASE);
+        } catch (TaskRetry retry) {
+          defer(lease, retry.reason(), null, null);
+          continue;
+        }
+        log.warn("任务无法恢复: taskId={}, type={}", id, ex.getClass().getSimpleName());
+        String message = ex instanceof UncertainWriteException ? ex.getMessage()
+            : "任务恢复时用户或业务条件发生变化，请人工核对";
+        try {
+          runtime.finish(lease, () -> taskMapper.finishTask(id, "NEEDS_REVIEW", null, message));
+        } catch (ExecutionLease.Lost lost) {
+          // Never overwrite the new owner's status.
+        }
       }
     }
     return resumed;
@@ -528,13 +589,23 @@ public class AgentTaskService {
         }
       }
     }
+    // Drop obsolete prompts without closing connections for a newer confirmation on the same task.
+    var waiting = new LinkedHashMap<String, AgentTaskSession>();
+    for (var live : sessions.values()) {
+      var token = live.state().pendingConfirmationId();
+      if (!live.isTerminal() && token != null) waiting.put(token, live);
+    }
+    for (String token : confirmations.settled(waiting.keySet())) {
+      var live = waiting.get(token);
+      var state = live.state();
+      if (token.equals(state.pendingConfirmationId())) detach(live, state);
+    }
     for (String taskId : staleIds) {
       // 有活跃内存会话的任务（运行中或挂起确认）不误杀
       if (sessions.containsKey(taskId)) {
         continue;
       }
-      taskMapper.finishTask(taskId, "FAILED", null, "任务会话已失效，请重新发起");
-      swept++;
+      swept += taskMapper.failIfStillStale(taskId, cutoff);
     }
     return swept;
   }
@@ -587,7 +658,7 @@ public class AgentTaskService {
       }
     } catch (Exception ex) {
       log.error("agent task event persistence failed: taskId={}, type={}", taskId, event.type());
-      throw new IllegalStateException("任务事件保存失败");
+      throw new IllegalStateException("任务事件保存失败", ex);
     }
   }
 
