@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.novaops.backend.agent.engine.AgentToolCategory;
 import com.novaops.backend.agent.engine.ApprovedToolExecutor;
+import com.novaops.backend.agent.engine.ExecutionLease;
 import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolHandle;
 import com.novaops.backend.agent.engine.ToolResult;
@@ -52,6 +53,8 @@ public class ToolExecutionStore implements ApprovedToolExecutor {
     }
     try {
       return tx.execute(status -> {
+        if (ctx.lease() == null || !taskId.equals(ctx.lease().taskId())) throw new ExecutionLease.Lost();
+        runtime.leases().lock(ctx.lease());
         var running = db.queryForList("""
             select status from agent_task where id=? and user_id=? for update
             """, String.class, taskId, ctx.userId());
@@ -79,8 +82,11 @@ public class ToolExecutionStore implements ApprovedToolExecutor {
             insert into agent_tool_execution(task_id,step_id,tool_name,snapshot_hash,result_json,result_hash)
             values(?,?,?,?,?,?)
             """, taskId, stepId, tool, action.hash(), saved, ConfirmationStore.hash(saved));
+        runtime.leases().check(ctx.lease());
         return result;
       });
+    } catch (ExecutionLease.Lost lost) {
+      throw lost;
     } catch (BusinessException denied) {
       return ToolResult.failed(denied.getMessage());
     } catch (UncertainWriteException ex) {

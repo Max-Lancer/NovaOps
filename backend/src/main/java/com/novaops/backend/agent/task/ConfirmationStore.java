@@ -2,6 +2,7 @@ package com.novaops.backend.agent.task;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.novaops.backend.agent.engine.ExecutionLease;
 import com.novaops.backend.agent.engine.UncertainWriteException;
 import com.novaops.backend.agent.engine.model.EngineState.WaitingSnapshot;
 import com.novaops.backend.agent.engine.model.RunningSnapshot;
@@ -13,7 +14,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -35,7 +39,7 @@ public class ConfirmationStore {
     this.tasks = tasks;
   }
 
-  public void pause(WaitingSnapshot snapshot, AgentTaskStepRecord step) {
+  public void pause(ExecutionLease lease, WaitingSnapshot snapshot, AgentTaskStepRecord step) {
     String state;
     try {
       state = json.writeValueAsString(snapshot);
@@ -44,12 +48,12 @@ public class ConfirmationStore {
     } catch (JsonProcessingException ex) {
       throw new IllegalStateException("确认快照无法保存");
     }
-    tx.executeWithoutResult(ignored -> {
+    if (!lease.taskId().equals(snapshot.taskId())) throw new ExecutionLease.Lost();
+    runtime.finish(lease, () -> {
       if (db.update("""
           update agent_task set status='AWAITING_CONFIRM', updated_at=current_timestamp
           where id=? and user_id=? and status='RUNNING'
           """, snapshot.taskId(), snapshot.userId()) != 1) throw conflict();
-      runtime.remove(snapshot.taskId());
       tasks.insertStep(step);
       db.update("""
           insert into agent_task_checkpoint(task_id,step_id,schema_version,state_json) values(?,?,?,?)
@@ -98,8 +102,8 @@ public class ConfirmationStore {
     return true;
   }
 
-  public boolean decide(WaitingSnapshot snapshot, boolean approved) {
-    return Boolean.TRUE.equals(tx.execute(ignored -> {
+  public ExecutionLease decide(WaitingSnapshot snapshot, boolean approved) {
+    return tx.execute(ignored -> {
       lockTask(snapshot.taskId(), snapshot.userId());
       int changed = db.update("""
           update agent_task_confirmation set status=?,decided_at=current_timestamp(3)
@@ -107,16 +111,15 @@ public class ConfirmationStore {
             and expires_at>current_timestamp(3)
           """, decision(approved), snapshot.taskId(), snapshot.userId(), snapshot.confirmationId(), snapshot.stepId());
       if (changed == 0) {
-        if (alreadyDecided(snapshot.taskId(), snapshot.userId(), snapshot.confirmationId(), approved)) return false;
+        if (alreadyDecided(snapshot.taskId(), snapshot.userId(), snapshot.confirmationId(), approved)) return null;
         throw conflict();
       }
       if (db.update("""
           update agent_task set status='RUNNING',updated_at=current_timestamp
           where id=? and user_id=? and status='AWAITING_CONFIRM'
           """, snapshot.taskId(), snapshot.userId()) != 1) throw conflict();
-      runtime.save(RunningSnapshot.decision(snapshot, approved), () -> {});
-      return true;
-    }));
+      return runtime.begin(RunningSnapshot.decision(snapshot, approved), () -> {});
+    });
   }
 
   // 与写工具共用任务行锁。先锁任务再操作确认记录，避免与批准、过期交错。
@@ -127,8 +130,9 @@ public class ConfirmationStore {
     return statuses.get(0);
   }
 
-  public void cancel(String taskId, String userId) {
-    tx.executeWithoutResult(ignored -> {
+  /** Only the caller that changed the persisted status may announce cancellation. */
+  public boolean cancel(String taskId, String userId) {
+    return Boolean.TRUE.equals(tx.execute(ignored -> {
       String status = lockTask(taskId, userId);
       if ("RUNNING".equals(status)) {
         try {
@@ -147,11 +151,21 @@ public class ConfirmationStore {
             where task_id=? and user_id=? and status='PENDING'
             """, taskId, userId);
       } else {
-        return;
+        return false;
       }
+      runtime.leases().release(taskId);
       runtime.remove(taskId);
       tasks.finishTask(taskId, "CANCELLED", null, "用户取消任务");
-    });
+      return true;
+    }));
+  }
+
+  /** Another instance may have accepted, cancelled or expired a locally cached prompt. */
+  List<String> settled(Set<String> ids) {
+    if (ids.isEmpty()) return List.of();
+    return new NamedParameterJdbcTemplate(db).queryForList(
+        "select id from agent_task_confirmation where id in (:ids) and status<>'PENDING'",
+        Map.of("ids", ids), String.class);
   }
 
   public List<String> expiredTasks() {

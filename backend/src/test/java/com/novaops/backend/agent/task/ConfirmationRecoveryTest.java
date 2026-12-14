@@ -29,6 +29,7 @@ class ConfirmationRecoveryTest {
   private final MenuDataResponse menu = new MenuDataResponse();
   private RecoveryDatabase database;
   private ToolRegistry registry;
+  private RuntimeException planFailure;
 
   ConfirmationRecoveryTest() {
     menu.setPermissions(List.of("agent:task", "ticket:comment"));
@@ -68,6 +69,7 @@ class ConfirmationRecoveryTest {
       private final PlannedStep note = new PlannedStep(2, "ticket.comment",
           Map.of("ticketId", "T1", "content", "已检查"), "记录处置");
       public TaskPlan plan(String goal, List<ToolDescriptor> tools) {
+        if (planFailure != null) throw planFailure;
         return TaskPlan.of(List.of(new PlannedStep(1, "ticket.detail", Map.of(), "前置查询"), note,
             new PlannedStep(3, "ticket.detail", Map.of(), "后置查询")));
       }
@@ -106,16 +108,174 @@ class ConfirmationRecoveryTest {
   }
 
   @Test
+  void staleSessionCannotReportCancellationAfterAnotherWorkerCompleted() {
+    useOptionalMySql();
+    var first = restart();
+    String id = (String) first.create(user, "跨实例取消").get("taskId");
+    var cached = first.sessionIfPresent(id);
+    restart().confirm(user, id, token(id), true);
+    assertEquals("DONE", database.tasks.findTask(id, "tester").getStatus());
+    first.cancel(user, id);
+    assertEquals("DONE", database.tasks.findTask(id, "tester").getStatus());
+    assertFalse(cached.historySnapshot().stream().anyMatch(e -> "error".equals(e.type())
+        && "用户取消任务".equals(e.payload().get("message"))));
+    assertNull(first.sessionIfPresent(id));
+  }
+
+  @Test
+  void lockedFirstTaskDoesNotBlockRecoveryOfOtherTasks() throws Exception {
+    useOptionalMySql();
+    var first = restart(command -> {});
+    String a = (String) first.create(user, "任务一").get("taskId");
+    String b = (String) first.create(user, "任务二").get("taskId");
+    database.expireLease(a);
+    database.expireLease(b);
+    var next = restart();
+    var ids = database.runtime.runningIds();
+    assertEquals(2, ids.size());
+    var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+    try (var connection = database.source.getConnection();
+         var lock = connection.prepareStatement("select status from agent_task where id=? for update")) {
+      connection.setAutoCommit(false);
+      lock.setString(1, ids.get(0));
+      try (var row = lock.executeQuery()) {
+        assertTrue(row.next());
+        var scan = pool.submit(next::recoverRunningTasks);
+        assertEquals(1, scan.get(4, java.util.concurrent.TimeUnit.SECONDS));
+        assertNotNull(database.store.pending(ids.get(1), "tester"));
+        assertEquals("RUNNING", database.tasks.findTask(ids.get(0), "tester").getStatus());
+      } finally {
+        connection.rollback();
+      }
+    } finally {
+      pool.shutdown();
+      pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS);
+      next.cancel(user, a);
+      next.cancel(user, b);
+    }
+  }
+
+  @Test
+  void cleanupDropsPromptDecidedByAnotherWorkerAndPreservesNewDecision() {
+    var first = restart();
+    String id = (String) first.create(user, "跨实例确认").get("taskId");
+    var original = token(id);
+    var next = restart();
+    next.confirm(user, id, original, false);
+    String replacement = token(id);
+    assertNotEquals(original, replacement);
+    first.sweepStaleTasks(java.time.Duration.ofMinutes(30));
+    assertNull(first.sessionIfPresent(id));
+    first.openStream(user, id);
+    assertEquals(replacement, first.sessionIfPresent(id).state().pendingConfirmationId());
+    assertEquals(0, writes.get());
+  }
+
+  @Test
+  void heartbeatExtendsCurrentOwnerButCannotReviveExpiredLease() {
+    var queue = new ArrayDeque<Runnable>();
+    var first = restart(queue::add);
+    String id = (String) first.create(user, "续租").get("taskId");
+    var lease = first.sessionIfPresent(id).state().ctx().lease();
+    database.db.update("update agent_task_lease set lease_until=timestampadd(second,10,current_timestamp(3))");
+    first.heartbeat();
+    assertTrue(database.db.queryForObject(
+        "select lease_until>timestampadd(second,40,current_timestamp(3)) from agent_task_lease", Boolean.class));
+    var next = restart();
+    assertEquals(0, next.recoverRunningTasks());
+    database.expireLease(id);
+    first.heartbeat();
+    assertNull(first.sessionIfPresent(id));
+    assertFalse(database.runtime.leases().renew(lease));
+    assertEquals(1, next.recoverRunningTasks());
+    queue.remove().run();
+    assertEquals(1, reads.get());
+    assertNull(database.db.queryForObject("select worker_id from agent_task_lease", String.class));
+    assertNotNull(token(id));
+  }
+
+  @Test
+  void transientRetrievalFailureIsDistinctFromEmptyOrInvalidQuery() {
+    var retrieval = mock(com.novaops.backend.kb.service.KbRetrievalService.class);
+    when(retrieval.retrieve("校园网", 5, 0.55)).thenThrow(
+        new org.springframework.web.client.HttpServerErrorException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE));
+    var tool = new com.novaops.backend.agent.tools.KbReadTools.KbSearchTool(retrieval, null, 0.55);
+    var ctx = new ToolContext("tester", "tester", java.util.Set.of());
+    assertEquals(TaskRetry.Reason.RETRIEVAL, assertThrows(TaskRetry.class,
+        () -> tool.execute(ctx, Map.of("query", "校园网"), false)).reason());
+    assertEquals(ToolResult.Status.FAILED, tool.execute(ctx, Map.of(), false).status());
+  }
+
+  @Test
+  void transientFailuresResumeWithoutConsumingBusinessReplans() {
+    planFailure = new org.springframework.web.client.HttpClientErrorException(
+        org.springframework.http.HttpStatus.TOO_MANY_REQUESTS);
+    String id = start();
+    assertEquals("MODEL", database.db.queryForObject("select retry_reason from agent_task_lease", String.class));
+    assertEquals(0, restart().recoverRunningTasks());
+    database.makeDue(id);
+    planFailure = new org.springframework.dao.DataAccessResourceFailureException("temporary");
+    assertEquals(1, restart().recoverRunningTasks());
+    assertEquals("DATABASE", database.db.queryForObject("select retry_reason from agent_task_lease", String.class));
+    database.makeDue(id);
+    planFailure = null;
+    assertEquals(1, restart().recoverRunningTasks());
+    assertEquals(2, database.db.queryForObject("select retry_count from agent_task_lease", Integer.class));
+    assertEquals(0, proposals.get());
+    assertEquals(1, reads.get());
+    assertNotNull(token(id));
+  }
+
+  @Test
+  void exhaustedRetryAfterApprovalStopsForReviewEvenAcrossRestarts() {
+    String id = start();
+    Executor busy = command -> { throw new RejectedExecutionException(); };
+    restart(busy).confirm(user, id, token(id), true);
+    for (int count = 0; count < TaskLeaseStore.MAX_RETRIES; count++) {
+      database.makeDue(id);
+      restart(busy).recoverRunningTasks();
+    }
+    assertEquals("NEEDS_REVIEW", database.tasks.findTask(id, "tester").getStatus());
+    assertEquals(1, database.db.queryForObject(
+        "select count(*) from agent_task_runtime where task_id=?", Integer.class, id));
+    assertEquals(0, restart().recoverRunningTasks());
+    assertEquals(0, writes.get());
+  }
+
+  @Test
+  void retryBudgetSurvivesRestartsAndStopsWhenQueueStaysFull() {
+    useOptionalMySql();
+    Executor busy = command -> { throw new RejectedExecutionException(); };
+    String id = (String) restart(busy).create(user, "排队").get("taskId");
+    for (int count = 1; count <= 3; count++) {
+      assertEquals(count, database.db.queryForObject(
+          "select retry_count from agent_task_lease where task_id=?", Integer.class, id));
+      assertEquals("RUNNING", database.tasks.findTask(id, "tester").getStatus());
+      assertFalse(database.runtime.runningIds().contains(id));
+      database.makeDue(id);
+      restart(busy).recoverRunningTasks();
+    }
+    assertEquals("FAILED", database.tasks.findTask(id, "tester").getStatus());
+    assertNull(database.runtime.load(id));
+    assertEquals(0, restart().recoverRunningTasks());
+    assertEquals(0, reads.get());
+  }
+
+  @Test
   void startupResumesApprovedStepBeforeFirstDispatchAndHonorsCapacity() {
     String id = start();
     var queue = new ArrayDeque<Runnable>();
     restart(queue::add).confirm(user, id, token(id), true);
     assertEquals(1, queue.size());
     assertEquals(0, writes.get());
+    assertEquals(0, restart().recoverRunningTasks());
+    database.expireLease(id);
     var overloaded = restart(command -> { throw new RejectedExecutionException(); });
     assertEquals(0, overloaded.recoverRunningTasks());
     assertNotNull(database.runtime.load(id));
     assertNull(overloaded.sessionIfPresent(id));
+    assertEquals(0, overloaded.recoverRunningTasks());
+    database.makeDue(id);
     var service = restart();
     new AgentTaskCleanupTask(service, 30).resumeOnStartup();
     assertEquals(1, writes.get());
@@ -135,6 +295,8 @@ class ConfirmationRecoveryTest {
     assertEquals("RUNNING", database.tasks.findTask(id, "tester").getStatus());
     assertEquals(0, writes.get());
     var recovered = restart();
+    assertEquals(0, recovered.recoverRunningTasks());
+    database.makeDue(id);
     new AgentTaskCleanupTask(recovered, 30).sweep();
     assertEquals(1, writes.get());
     assertEquals("DONE", database.tasks.findTask(id, "tester").getStatus());
@@ -163,7 +325,8 @@ class ConfirmationRecoveryTest {
     var state = paused.sessionIfPresent(id).state();
     state.markPlanMade();
     state.replaceRemaining(List.of(new PlannedStep(1, "mcp_test_read", Map.of(), "查询")));
-    database.runtime.save(state.runningSnapshot(false), () -> {});
+    database.runtime.advance(state.ctx().lease(), state.runningSnapshot(false), () -> {});
+    database.expireLease(id);
     var service = restart();
     assertEquals(0, service.recoverRunningTasks());
     assertEquals("RUNNING", database.tasks.findTask(id, "tester").getStatus());
@@ -191,6 +354,7 @@ class ConfirmationRecoveryTest {
     String id = start();
     restart(task -> {}).confirm(user, id, token(id), false);
     assertNotNull(database.runtime.load(id).denied());
+    database.expireLease(id);
     assertEquals(1, restart().recoverRunningTasks());
     assertEquals(0, writes.get());
     assertEquals(1, proposals.get());
@@ -206,7 +370,9 @@ class ConfirmationRecoveryTest {
     String external = (String) service.create(user, "MCP").get("taskId");
     database.db.update("update agent_task_runtime set state_json='{}' where task_id=?", damaged);
     var state = service.sessionIfPresent(external).state();
-    database.runtime.save(state.runningSnapshot(true), () -> {});
+    database.runtime.advance(state.ctx().lease(), state.runningSnapshot(true), () -> {});
+    database.expireLease(damaged);
+    database.expireLease(external);
     assertEquals(0, restart().recoverRunningTasks());
     for (String id : List.of(damaged, external)) {
       database.tasks.finishTask(id, "FAILED", null, "stale");
@@ -221,6 +387,7 @@ class ConfirmationRecoveryTest {
     String id = start();
     restart(task -> {}).confirm(user, id, token(id), true);
     menu.setPermissions(List.of("agent:task"));
+    database.expireLease(id);
     assertEquals(1, restart().recoverRunningTasks());
     assertEquals("FAILED", database.tasks.findTask(id, "tester").getStatus());
     var service = restart(task -> {});
@@ -259,6 +426,8 @@ class ConfirmationRecoveryTest {
     String id = (String) paused.create(user, "初始任务").get("taskId");
     var queue = new ArrayDeque<Runnable>();
     var recovered = restart(queue::add);
+    assertEquals(0, recovered.recoverRunningTasks());
+    database.expireLease(id);
     assertEquals(1, recovered.recoverRunningTasks());
     assertEquals(0, recovered.recoverRunningTasks());
     assertEquals(1, queue.size());
@@ -267,14 +436,18 @@ class ConfirmationRecoveryTest {
     assertEquals(1, reads.get());
   }
 
-  @Test
-  void resumeOnlyOnceWithOriginalPreviewAndRemainingSteps() {
+  private void useOptionalMySql() {
     // Optional real MySQL run against a pre-initialized disposable test schema.
     String url = System.getenv("NOVAOPS_AGENT_TEST_MYSQL_URL");
     if (url != null) {
       database = new RecoveryDatabase(new DriverManagerDataSource(url,
           System.getenv("NOVAOPS_AGENT_TEST_MYSQL_USER"), System.getenv("NOVAOPS_AGENT_TEST_MYSQL_PASSWORD")), false);
     }
+  }
+
+  @Test
+  void resumeOnlyOnceWithOriginalPreviewAndRemainingSteps() {
+    useOptionalMySql();
     var original = restart();
     String id = (String) original.create(user, "测试任务").get("taskId");
     var before = original.detail(user, id).get("pendingConfirmation");
@@ -324,7 +497,7 @@ class ConfirmationRecoveryTest {
       var futures = List.of(first, second).stream().map(store -> pool.submit(() -> {
         barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
         try {
-          return store.decide(snapshot, store == first);
+          return store.decide(snapshot, store == first) != null;
         } catch (BusinessException conflict) {
           assertEquals(409, conflict.getCode());
           return false;

@@ -2,6 +2,7 @@ package com.novaops.backend.agent.task;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.novaops.backend.agent.engine.ExecutionLease;
 import com.novaops.backend.agent.engine.UncertainWriteException;
 import com.novaops.backend.agent.engine.model.RunningSnapshot;
 import java.util.List;
@@ -9,41 +10,78 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Single-instance restart cursor. Never hold this transaction across model or tool calls. */
+/** Durable restart cursor. Never hold this transaction across model or tool calls. */
 @Service
 public class RuntimeStore {
   private final JdbcTemplate db;
+  private final TaskLeaseStore leases;
   private final TransactionTemplate tx;
   private final ObjectMapper json;
 
   public RuntimeStore(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json) {
     this.db = db;
+    this.leases = new TaskLeaseStore(db, tx);
     this.tx = tx;
     this.json = json;
   }
 
-  public void save(RunningSnapshot snapshot, Runnable persistEvents) {
+  TaskLeaseStore leases() {
+    return leases;
+  }
+
+  // Creation and an accepted decision publish a cursor and its owner atomically.
+  ExecutionLease begin(RunningSnapshot snapshot, Runnable insert) {
+    return tx.execute(ignored -> {
+      insert.run();
+      save(snapshot);
+      var lease = leases.claim(snapshot.taskId());
+      if (lease == null) throw new ExecutionLease.Lost();
+      return lease;
+    });
+  }
+
+  void fenced(ExecutionLease lease, Runnable persist) {
+    tx.executeWithoutResult(ignored -> {
+      leases.lock(lease);
+      persist.run();
+      leases.check(lease);
+    });
+  }
+
+  void advance(ExecutionLease lease, RunningSnapshot snapshot, Runnable events) {
+    if (!lease.taskId().equals(snapshot.taskId())) throw new ExecutionLease.Lost();
+    fenced(lease, () -> {
+      events.run();
+      save(snapshot);
+    });
+  }
+
+  private void save(RunningSnapshot snapshot) {
     String serialized;
     try {
       serialized = json.writeValueAsString(snapshot);
     } catch (JsonProcessingException ex) {
       throw new IllegalStateException("无法保存执行进度");
     }
+    remove(snapshot.taskId());
+    db.update("""
+        insert into agent_task_runtime(task_id,schema_version,state_json,state_hash)
+        values(?,1,?,?)
+        """, snapshot.taskId(), serialized, ConfirmationStore.hash(serialized));
+  }
+
+  void finish(ExecutionLease lease, Runnable persist) {
     tx.executeWithoutResult(ignored -> {
-      persistEvents.run();
-      // Replace the single cursor transactionally. No dialect-dependent upsert or affected-row semantics.
-      remove(snapshot.taskId());
-      db.update("""
-          insert into agent_task_runtime(task_id,schema_version,state_json,state_hash)
-          values(?,1,?,?)
-          """, snapshot.taskId(), serialized, ConfirmationStore.hash(serialized));
+      fenced(lease, persist);
+      remove(lease.taskId());
+      leases.release(lease.taskId());
     });
   }
 
-  public void finish(String taskId, Runnable persistEvents) {
+  void release(ExecutionLease lease) {
     tx.executeWithoutResult(ignored -> {
-      persistEvents.run();
-      remove(taskId);
+      leases.lock(lease);
+      leases.release(lease.taskId());
     });
   }
 
@@ -54,7 +92,11 @@ public class RuntimeStore {
   public List<String> runningIds() {
     return db.queryForList("""
         select t.id from agent_task_runtime r join agent_task t on t.id=r.task_id
-        where t.status='RUNNING' order by r.updated_at,t.id
+        left join agent_task_lease l on l.task_id=t.id
+        where t.status='RUNNING'
+          and (l.lease_until is null or l.lease_until<=current_timestamp(3))
+          and (l.retry_at is null or l.retry_at<=current_timestamp(3))
+        order by r.updated_at,t.id
         """, String.class);
   }
 

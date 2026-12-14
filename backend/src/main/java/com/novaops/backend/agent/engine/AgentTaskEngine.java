@@ -132,9 +132,19 @@ public class AgentTaskEngine {
           continue;
         }
         // Remote MCP tools have no local transaction or durable receipt.
-        if (step.tool().startsWith("mcp_")) listener.checkpoint(true);
-        ToolResult result = cached.isPresent() ? cached.get()
-            : invoke(handle.get(), state, step.args(), approvedId);
+        boolean remote = step.tool().startsWith("mcp_");
+        if (remote) listener.checkpoint(true);
+        ToolResult result;
+        try {
+          result = cached.isPresent() ? cached.get() : invoke(handle.get(), state, step.args(), approvedId);
+        } catch (RejectedExecutionException rejected) {
+          // Executor refused submission before the remote call could start.
+          if (remote) {
+            state.restoreUnsubmittedStep(step);
+            listener.checkpoint(false);
+          }
+          throw new TaskRetry(TaskRetry.Reason.CAPACITY, rejected);
+        }
 
         if (descriptor.category() == AgentToolCategory.WRITE && !confirmed
             && result.status() == ToolResult.Status.OK) {
@@ -173,6 +183,8 @@ public class AgentTaskEngine {
           ? diagnosisWithoutEvidence(state) : gateway.summarize(state.goal(), state.outcomes());
       emit(listener, "result", 0, Map.of("summary", summary == null ? "" : summary));
       return EngineResult.completed(summary);
+    } catch (TaskRetry | ExecutionLease.Lost ex) {
+      throw ex;
     } catch (UncertainWriteException | UncertainMcpCallException ex) {
       emit(listener, "error", 0, Map.of("status", "NEEDS_REVIEW", "message", ex.getMessage()));
       return EngineResult.failed(ex.getMessage());
@@ -182,6 +194,7 @@ public class AgentTaskEngine {
         Thread.currentThread().interrupt();
         return EngineResult.failed("执行中断，保留检查点");
       }
+      TaskRetry.propagate(ex, TaskRetry.Reason.MODEL);
       return fail(state, listener, "任务执行异常：" + rootMessage(ex));
     }
   }
@@ -213,6 +226,7 @@ public class AgentTaskEngine {
       proposal = gateway.proposeTicketNote(state.goal(),
           comment, state.outcomes());
     } catch (RuntimeException ex) {
+      TaskRetry.propagate(ex, TaskRetry.Reason.MODEL);
       return false;
     }
     if (proposal == null || proposal.abort() || proposal.steps() == null) return false;
@@ -257,6 +271,10 @@ public class AgentTaskEngine {
       try {
         return gateway.plan(state.goal(), state.tools());
       } catch (Exception ex) {
+        TaskRetry.propagate(ex, TaskRetry.Reason.MODEL);
+        if (ex instanceof org.springframework.web.client.RestClientResponseException
+            || ex instanceof org.springframework.ai.retry.NonTransientAiException
+            || ex instanceof com.novaops.backend.common.exception.BusinessException) throw ex;
         last = ex;
       }
     }
@@ -328,12 +346,7 @@ public class AgentTaskEngine {
       return call.call();
     }
     FutureTask<ToolResult> future = new FutureTask<>(call);
-    try {
-      toolRunner.execute(future);
-    } catch (RejectedExecutionException ex) {
-      // 工具池拒绝：降级为该步失败并走重规划，不放大成整个任务失败
-      return ToolResult.failed("工具执行队列已满，请稍后重试");
-    }
+    toolRunner.execute(future);
     try {
       return future.get(config.stepTimeout().toMillis(), TimeUnit.MILLISECONDS);
     } catch (TimeoutException ex) {
@@ -350,9 +363,13 @@ public class AgentTaskEngine {
       if (handle.descriptor().name().startsWith("mcp_")) throw new UncertainMcpCallException();
       throw ex;
     } catch (ExecutionException ex) {
+      if (ex.getCause() instanceof ExecutionLease.Lost lost) throw lost;
       if (ex.getCause() instanceof UncertainMcpCallException uncertain) throw uncertain;
       if (ex.getCause() instanceof UncertainWriteException uncertain) throw uncertain;
       if (approvedId != null) throw new UncertainWriteException("无法确认写操作结果，请核对工单");
+      if (!handle.descriptor().name().startsWith("mcp_")) {
+        TaskRetry.propagate(ex.getCause(), TaskRetry.Reason.RETRIEVAL);
+      }
       return ToolResult.failed("工具执行异常：" + rootMessage(ex.getCause() == null ? ex : ex.getCause()));
     }
   }
