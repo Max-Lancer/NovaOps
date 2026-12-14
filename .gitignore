@@ -7,10 +7,11 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-# Markdown 文档：保留根目录 README 和开发规范
+# Markdown 文档仅保留根目录的 README、开发规范和进度记录
 *.md
 !/README.md
 !/AGENTS.md
+!/PROGRESS.md
 
 #前端&打包
 node_modules
