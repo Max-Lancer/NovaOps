@@ -384,10 +384,15 @@ public class AgentTaskService {
           throw new BusinessException(403, "无权访问该任务");
         }
         if (live.isTerminal()) return;
-        confirmations.cancel(taskId, session.getUserId());
-        live.markTerminal();
+        boolean cancelled = confirmations.cancel(taskId, session.getUserId());
         Future<?> future = live.future();
         if (future != null) future.cancel(true);
+        if (!cancelled) {
+          // A different worker has already finished. Let the client reload the committed result.
+          detach(live, live.state());
+          return;
+        }
+        live.markTerminal();
         live.record(EngineEvent.of("error", 0, Map.of("message", "用户取消任务")));
         return;
       }
