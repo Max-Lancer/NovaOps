@@ -33,13 +33,18 @@ public class AgentTaskCleanupTask {
     try {
       int count = taskService.recoverRunningTasks();
       log.info("agent tasks resumed on startup: {}", count);
-    } catch (DataAccessException ex) {
+    } catch (DataAccessException | org.springframework.transaction.TransactionException ex) {
       log.warn("启动恢复扫描失败，检查数据库连接和 Agent 迁移，定时任务将再次扫描: {}",
           ex.getClass().getSimpleName());
     }
   }
 
-  @Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
+  @Scheduled(fixedDelay = 15_000, initialDelay = 15_000)
+  public void heartbeat() {
+    taskService.heartbeat();
+  }
+
+  @Scheduled(fixedDelay = 5_000, initialDelay = 5_000)
   public void sweep() {
     try {
       taskService.recoverRunningTasks();

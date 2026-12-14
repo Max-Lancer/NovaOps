@@ -31,6 +31,8 @@ public interface AgentTaskMapper {
   List<AgentTaskStepRecord> listSteps(@Param("taskId") String taskId);
 
   /** 无活跃内存会话判定的 TTL 清扫候选：超过截止时间仍处非终态的任务（单次上限 200 条）。 */
+  int failIfStillStale(@Param("id") String id, @Param("cutoff") java.time.LocalDateTime cutoff);
+
   List<String> findStaleTaskIds(@Param("cutoff") java.time.LocalDateTime cutoff);
 
   /** 任务统计：按状态分组计数。 */

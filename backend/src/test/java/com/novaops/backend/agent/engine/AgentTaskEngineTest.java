@@ -644,13 +644,14 @@ class AgentTaskEngineTest {
     assertTrue(events.stream().allMatch(event -> event.at() > 0), "所有事件都应携带 at 时间戳");
   }
 
-  @Test
-  void toolPoolRejectionDegradesToStepFailureAndReplans() {
+  @ParameterizedTest
+  @ValueSource(strings = {"test.echo", "mcp_test_read"})
+  void toolPoolRejectionDefersWithoutBusinessReplan(String name) {
     ScriptedGateway gateway = new ScriptedGateway();
-    gateway.plans.add(TaskPlan.of(steps("test.echo")));
-    gateway.replans.add(TaskPlan.of(steps("test.echo")));
-    gateway.summaries.add("降级后完成");
+    gateway.plans.add(TaskPlan.of(steps(name)));
     ToolRegistry registry = registry();
+    registry.register(new ToolDescriptor("mcp_test_read", "外部查询", "查询", "",
+        AgentToolCategory.READ, ToolSchema.object().build()), new EchoTool());
     EngineState state = state(registry, "工具池拒绝", Set.of());
     //模拟工具池瞬时饱和：第一次提交被拒绝，之后恢复放行
     java.util.concurrent.atomic.AtomicInteger submissions = new java.util.concurrent.atomic.AtomicInteger();
@@ -663,13 +664,10 @@ class AgentTaskEngineTest {
     AgentTaskEngine engine = new AgentTaskEngine(
         registry, gateway, config(10, 2, 2000, 1), rejectingThenDelegatingRunner, new ObjectMapper(), DIRECT_WRITES);
 
-    List<EngineEvent> events = run(engine, state);
-
-    //池拒绝只影响该步（FAILED → 重规划），任务本身继续推进直至完成
-    assertEquals(EngineResult.Phase.COMPLETED, lastPhase(events));
-    assertEquals(1, gateway.replanCalls);
-    assertEquals(StepOutcome.FAILED, state.outcomes().get(0).status());
-    assertTrue(state.outcomes().get(0).observation().contains("队列已满"));
-    assertEquals(StepOutcome.DONE, state.outcomes().get(1).status());
+    var retry = org.junit.jupiter.api.Assertions.assertThrows(TaskRetry.class, () -> run(engine, state));
+    assertEquals(TaskRetry.Reason.CAPACITY, retry.reason());
+    if (name.startsWith("mcp_")) assertEquals(name, state.runningSnapshot(false).remaining().get(0).tool());
+    assertEquals(0, gateway.replanCalls);
+    assertTrue(state.outcomes().isEmpty());
   }
 }
