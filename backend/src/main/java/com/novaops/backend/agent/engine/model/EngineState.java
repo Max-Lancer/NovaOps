@@ -1,5 +1,6 @@
 package com.novaops.backend.agent.engine.model;
 
+import com.novaops.backend.agent.engine.ExecutionLease;
 import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolDescriptor;
 import java.util.ArrayDeque;
@@ -18,7 +19,7 @@ public class EngineState {
 
   private final String taskId;
   private final String goal;
-  private final ToolContext ctx;
+  private ToolContext ctx;
   private final List<ToolDescriptor> tools;
   private final TicketDiagnosis diagnosis;
   private final List<StepOutcome> outcomes = new ArrayList<>();
@@ -98,6 +99,12 @@ public class EngineState {
     return goal;
   }
 
+  /** Bind once before publication to the executor. Restored states always acquire a fresh lease. */
+  public void bindLease(ExecutionLease lease) {
+    if (ctx.lease() != null || !taskId.equals(lease.taskId())) throw new ExecutionLease.Lost();
+    ctx = ctx.withLease(lease);
+  }
+
   public ToolContext ctx() {
     return ctx;
   }
@@ -146,6 +153,10 @@ public class EngineState {
 
   public boolean hasRemainingSteps() {
     return !remaining.isEmpty();
+  }
+
+  public void restoreUnsubmittedStep(PlannedStep step) {
+    remaining.addFirst(step);
   }
 
   public PlannedStep pollNextStep() {

@@ -2,6 +2,7 @@
 -- 任务：用户下达的运维目标及其执行状态
 drop table if exists agent_audit_log;
 drop table if exists agent_tool_execution;
+drop table if exists agent_task_lease;
 drop table if exists agent_task_runtime;
 drop table if exists agent_task_confirmation;
 drop table if exists agent_task_checkpoint;
@@ -46,6 +47,16 @@ create table if not exists agent_task_confirmation (
 );
 
 -- MySQL 8. Apply after migration_agent_confirmation.sql.
+create table if not exists agent_task_lease (
+  task_id varchar(64) primary key,
+  worker_id varchar(64),
+  lease_epoch bigint not null default 0,
+  lease_until datetime(3),
+  retry_count int not null default 0,
+  retry_at datetime(3),
+  retry_reason varchar(32)
+);
+
 create table if not exists agent_task_runtime (
   task_id varchar(64) primary key,
   schema_version int not null,

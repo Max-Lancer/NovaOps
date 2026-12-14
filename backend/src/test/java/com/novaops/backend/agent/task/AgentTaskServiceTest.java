@@ -13,6 +13,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -23,10 +24,11 @@ import com.novaops.backend.agent.engine.AgentTaskEngine;
 import com.novaops.backend.agent.engine.AgentTool;
 import com.novaops.backend.agent.engine.AgentToolCategory;
 import com.novaops.backend.agent.engine.AgentToolExecutor;
+import com.novaops.backend.agent.engine.ExecutionLease;
 import com.novaops.backend.agent.engine.TaskModelGateway;
+import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolDescriptor;
 import com.novaops.backend.agent.engine.ToolRegistry;
-import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolResult;
 import com.novaops.backend.agent.engine.ToolSchema;
 import com.novaops.backend.agent.engine.model.EngineConfig;
@@ -34,14 +36,15 @@ import com.novaops.backend.agent.engine.model.EngineEvent;
 import com.novaops.backend.agent.engine.model.EngineListener;
 import com.novaops.backend.agent.engine.model.EngineState;
 import com.novaops.backend.agent.engine.model.PlannedStep;
+import com.novaops.backend.agent.engine.model.RunningSnapshot;
 import com.novaops.backend.agent.engine.model.StepOutcome;
 import com.novaops.backend.agent.engine.model.TaskPlan;
 import com.novaops.backend.agent.task.mapper.AgentAuditMapper;
 import com.novaops.backend.agent.task.mapper.AgentTaskMapper;
 import com.novaops.backend.agent.task.model.AgentAuditRecord;
+import com.novaops.backend.agent.task.model.AgentTaskEvidenceRecord;
 import com.novaops.backend.agent.task.model.AgentTaskRecord;
 import com.novaops.backend.agent.task.model.AgentTaskStepRecord;
-import com.novaops.backend.agent.task.model.AgentTaskEvidenceRecord;
 import com.novaops.backend.auth.dto.MenuDataResponse;
 import com.novaops.backend.auth.service.AuthService;
 import com.novaops.backend.common.exception.BusinessException;
@@ -99,8 +102,16 @@ class AgentTaskServiceTest {
   void setUp() {
     lenient().doAnswer(call -> {
       call.getArgument(1, Runnable.class).run();
+      return new ExecutionLease(call.getArgument(0, RunningSnapshot.class).taskId(), "worker", 1);
+    }).when(runtime).begin(any(), any());
+    lenient().doAnswer(call -> {
+      call.getArgument(1, Runnable.class).run();
       return null;
-    }).when(runtime).save(any(), any());
+    }).when(runtime).fenced(any(), any());
+    lenient().doAnswer(call -> {
+      call.getArgument(2, Runnable.class).run();
+      return null;
+    }).when(runtime).advance(any(), any(), any());
     lenient().doAnswer(call -> {
       call.getArgument(1, Runnable.class).run();
       return null;
@@ -237,7 +248,7 @@ class AgentTaskServiceTest {
   }
 
   @Test
-  void executorRejectionMarksTerminalAndFailsTask() {
+  void executorRejectionDefersDurableTask() {
     java.util.concurrent.Executor rejectingExecutor = command -> {
       throw new RejectedExecutionException("pool exhausted");
     };
@@ -245,9 +256,11 @@ class AgentTaskServiceTest {
         engine, toolRegistry, authService, taskMapper, auditMapper,
         new ObjectMapper(), ticketService, rejectingExecutor, confirmations, runtime);
 
-    assertThrows(BusinessException.class, () -> rejectingService.create(session, "巡检"));
-
-    verify(taskMapper).finishTask(anyString(), eq("FAILED"), isNull(), eq("服务繁忙，请稍后重试"));
+    var leases = mock(TaskLeaseStore.class);
+    when(runtime.leases()).thenReturn(leases);
+    String id = (String) rejectingService.create(session, "巡检").get("taskId");
+    verify(leases).defer(eq(new ExecutionLease(id, "worker", 1)), eq("CAPACITY"), any());
+    assertNull(rejectingService.sessionIfPresent(id));
   }
 
   // ---------- T4：挂起确认恢复 / TTL 清扫 / 会话驱逐 ----------

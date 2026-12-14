@@ -143,6 +143,7 @@ mysql -uroot -p novaops < backend/sql/migration_system_observe.sql
 mysql -uroot -p novaops < backend/sql/migration_agent_task_evidence.sql
 mysql -uroot -p novaops < backend/sql/migration_agent_confirmation.sql
 mysql -uroot -p novaops < backend/sql/migration_agent_execution.sql
+mysql -uroot -p novaops < backend/sql/migration_agent_lease.sql
 mysql -uroot -p novaops < backend/sql/migration_ticket_due_date.sql
 mysql -uroot -p novaops < backend/sql/migration_ticket_messages.sql
 mysql -uroot -p novaops < backend/sql/migration_ticket_message_read.sql
@@ -251,7 +252,7 @@ Vite 会将 `/api` 代理到 `http://127.0.0.1:8090`。
 - 写操作两段式确认：WRITE 工具先返回效果预览（不落库），用户在前端确认后才真正执行；状态机与动作级权限由 Service 层强制。
 - 审计：任务、步骤流水与每一次工具调用（含越权拦截）均落库（`agent_task` / `agent_task_step` / `agent_audit_log`）。
 - 完整证据：成功工具调用的原始 JSON 在展示截断前同步写入 `agent_task_evidence`，任务详情可按归属读取；知识库报告的 `[证据:任务ID:步骤序号#chunkId]` 须命中本任务的真实片段，已确认写操作须引用对应的成功步骤。引用不合格时报告改为保守提示。该校验保证引用身份与归属，不替代语义事实核验。
-- 运行模型：引擎循环护栏（步数/重规划/观察截断/单步超时）见 `app.agent.task.*` 配置。单实例重启时按数据库检查点恢复任务。工单写入与成功回执同事务提交。
+- 运行模型：引擎循环护栏（步数/重规划/观察截断/单步超时）见 `app.agent.task.*` 配置。多个后端共享 MySQL，租约失效后从数据库检查点恢复任务。工单写入与成功回执同事务提交。
 - 线程池：任务主循环与工具执行使用两个独立池（`nova-agent-*` / `nova-agent-tool-*`），避免任务线程阻塞等工具时双重占坑；工具池满载时快速拒绝并由引擎降级为单步失败重规划，配置见 `app.agent.executor-*` 与 `app.agent.tool-executor-*`。
 - MCP Server：`POST /api/mcp`（JSON-RPC 2.0，协议版本 2025-03-26）。设置 `NOVAOPS_AGENT_MCP_SERVER_TOKEN` 后启用；仅暴露只读工具，外部宿主（如 Claude Desktop、IDE Agent）以 `Authorization: Bearer <token>` 接入。
 - MCP Client（接入外部工具，如 Tavily）：
@@ -288,24 +289,29 @@ Agent 对话会先返回受控路由结果（`route` 事件），并根据路由
 
 该接口必须返回 `text/event-stream`。前端发现 HTTP 200 携带普通 JSON 错误体时，会读取其中的 `message` 并显示错误，不再产生空白 AI 气泡。
 
-#### Agent 任务恢复（校招线第二阶段）
+#### Agent 任务恢复（校招线第三阶段）
 
-**部署范围** 仅运行一个后端实例。检查点与工单业务必须共用同一 MySQL 数据源和事务管理器。任务 ID 和批准步骤 ID 一起标识一次写操作。用户新建的另一项任务有独立的执行记录。
+**部署范围** 所有后端实例必须使用相同版本并连接同一 MySQL 8 主库。检查点、租约、回执与工单业务必须共用同一数据源和事务管理器。任务 ID 和批准步骤 ID 一起标识一次写操作。用户新建的另一项任务有独立的执行记录。
 
-**升级** 先停止接收任务，处理完原版本待确认操作和运行中的任务，备份数据库并停止旧实例。已安装第一阶段的库只需执行第二条命令。新库直接使用新版初始化脚本。已有库不要执行会删表的 `novaops_init.sql` 或 `add_agent_module.sql`。
+**升级** 先停止接收任务，处理完原版本待确认操作和运行中的任务，备份数据库并停止旧实例。已安装第二阶段的库只需执行最后一条命令，第一阶段的库需执行后两条。新库直接使用新版初始化脚本。已有库不要执行会删表的 `novaops_init.sql` 或 `add_agent_module.sql`。
 
 ```bash
 mysql -u root -p novaops < backend/sql/migration_agent_confirmation.sql
 mysql -u root -p novaops < backend/sql/migration_agent_execution.sql
+mysql -u root -p novaops < backend/sql/migration_agent_lease.sql
 ```
+
+**执行权** 每个服务实例启动时生成独立的 `worker_id`。领取任务时递增 `lease_epoch`，按数据库时钟持有 60 秒租约，每 15 秒为未结束的派发续租。等待确认、进入退避或任务结束时释放租约，保留版本号和已用重试次数。启动时及每隔 5 秒扫描一次，未过期的租约不得接管。扫描间隔和数据库负载会影响实际恢复时间。
+
+**重试** 对模型限流或临时错误、检索服务或数据库短暂故障、执行池拒绝派发，按任务共享 3 次额外重试，分别随机等待 3–5、6–10、11–20 秒后才允许领取。查看 `agent_task_lease.retry_count`、`retry_reason` 和 `retry_at` 可核对累计次数、最近原因和最早可重试时间。业务重规划使用独立预算。重试耗尽后任务失败，涉及已批准写入或外部调用结果不明时转人工核对。数据库完全不可写时无法持久化本次退避，停止本次执行，由后续扫描在租约失效后接管。
 
 | 中断位置 | 恢复行为 |
 | --- | --- |
 | 等待人工确认 | 原用户从历史记录查看原参数和预览。确认自生成起 24 小时有效，按数据库时钟判断。相同决定重复提交只返回已有结果。 |
-| 批准或拒绝后，工作线程尚未执行 | 决定和运行检查点同事务提交。服务启动及每分钟清扫时接管无活跃会话且有运行检查点的任务。恢复前重查账号和权限。 |
+| 批准或拒绝后，工作线程尚未执行 | 决定和运行检查点同事务提交。仅领取租约可用且已到重试时间的运行检查点。恢复前重查账号和权限。 |
 | 执行池满或重启后尚未派发 | 原用户仍可停止任务。取消与写入通过同一任务行锁串行执行。若当前步骤已有工单回执但还未保存审计，取消返回 409，保留检查点继续补全记录。 |
 | 计划、只读工具、重规划、总结 | 从最近成功提交的步骤续跑。已保存的结果直接复用。尚未保存的模型请求或本地只读查询可能再次调用。 |
-| 工单指派、转派、关闭、备注 | 工具线程在同一事务中锁定任务、校验批准和参数、写入工单并保存回执。恢复先查回执，成功则复用，未提交且仍有有效授权时才能重新执行。旧指派和转派预览缺少目标用户 ID 时必须重新发起。 |
+| 工单指派、转派、关闭、备注 | 工具线程在同一事务中锁定任务、校验批准和参数、写入工单并保存回执。写入前及提交前校验实例、版本和有效期，校验失败时回滚。恢复先查回执，成功则复用，未提交且仍有有效授权时才能重新执行。旧指派和转派预览缺少目标用户 ID 时必须重新发起。 |
 | 超时无法确认写入结果、运行快照损坏或远端 MCP 调用超时、中断 | 标记 `NEEDS_REVIEW`，停止自动推进。不要直接重跑任务。 |
 | 历史任务没有运行检查点 | 不推断批准或自动重放。原清扫策略继续处理失效会话。 |
 
@@ -313,9 +319,9 @@ mysql -u root -p novaops < backend/sql/migration_agent_execution.sql
 
 **核对** 在任务中心筛选“待人工核对”，查看工单、执行步骤和审计。按 `task_id`、`step_id` 对照 `agent_task_confirmation` 与 `agent_tool_execution`，确认业务是否已发生。待确认快照损坏时详情接口返回 `pendingConfirmationError` 并保留历史，不提供批准入口。核对完成后再决定是否单独创建未完成事项。当前版本不提供强制重放功能。检查点和回执可能包含业务数据，按工单的访问和保留策略管理。
 
-**回退** 停止新任务，等运行及待确认任务清空，核对结果不明的工单后再回退版本。保留新增表用于核查。禁止新旧实例并行运行。旧版无法消费新版运行检查点。
+**回退** 停止新任务，等待运行中、退避中和待确认任务清空并核对结果不明的工单。备份数据库，停止全部新版实例，再以单实例运行第二阶段版本。旧版本不校验租约，禁止混跑。保留 `agent_task_lease` 用于核查，回退无需删表。
 
-**验收** 在 `backend` 运行 `mvn test`。默认用 H2 测试故障、权限、超时、并发和事务回滚。要验证真实崩溃场景，先创建独占的临时 MySQL 8 库并导入新版 `novaops_init.sql`。配置环境变量 `NOVAOPS_AGENT_TEST_MYSQL_URL`、`NOVAOPS_AGENT_TEST_MYSQL_USER`、`NOVAOPS_AGENT_TEST_MYSQL_PASSWORD`，运行 `mvn -Dtest=AgentExecutionCrashMySqlTest test`。测试子 JVM 在备注与回执提交后立即退出，父进程重建服务并核对备注、回执、证据、审计各一条且任务完成。测试使用模型与鉴权替身，会写入测试工单，不可连接共享库。现有工单会话集成测试另需 `NOVAOPS_TICKET_CHAT_MYSQL_*` 同名后缀变量。
+**验收** 在 `backend` 运行 `mvn test`。默认用 H2 测试故障、权限、超时、并发和事务回滚。要验证真实崩溃场景，先创建独占的临时 MySQL 8 库并导入新版 `novaops_init.sql`。配置环境变量 `NOVAOPS_AGENT_TEST_MYSQL_URL`、`NOVAOPS_AGENT_TEST_MYSQL_USER`、`NOVAOPS_AGENT_TEST_MYSQL_PASSWORD`，运行 `mvn "-Dtest=AgentExecutionCrashMySqlTest,ConfirmationRecoveryTest" test`。测试子 JVM 在备注与回执提交后立即退出，父进程重建两个服务实例并发接管，核对备注、回执、证据、审计各一条且任务完成。另有用例在写入前阻塞一个实例，分别由另一实例取消或接管，再放行原实例。测试直接调早数据库中的到期时间。测试使用模型与鉴权替身，会写入测试工单，不可连接共享库。现有工单会话集成测试另需 `NOVAOPS_TICKET_CHAT_MYSQL_*` 同名后缀变量。
 
 ### 工单
 

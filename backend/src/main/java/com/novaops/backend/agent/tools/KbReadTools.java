@@ -2,6 +2,7 @@ package com.novaops.backend.agent.tools;
 
 import com.novaops.backend.agent.engine.AgentTool;
 import com.novaops.backend.agent.engine.AgentToolExecutor;
+import com.novaops.backend.agent.engine.TaskRetry;
 import com.novaops.backend.agent.engine.ToolContext;
 import com.novaops.backend.agent.engine.ToolResult;
 import com.novaops.backend.agent.engine.ToolSchema;
@@ -58,6 +59,7 @@ public final class KbReadTools {
       try {
         result = retrievalService.retrieve(query, topK, minScore);
       } catch (RuntimeException ex) {
+        TaskRetry.propagate(ex, TaskRetry.Reason.RETRIEVAL);
         return ToolResult.failed("知识库检索服务暂不可用");
       }
       if (result == null || result.isEmpty()) {
@@ -68,6 +70,7 @@ public final class KbReadTools {
         try {
           chunks = evidenceSelector.select(query, chunks);
         } catch (RuntimeException ex) {
+          TaskRetry.propagate(ex, TaskRetry.Reason.MODEL);
           return ToolResult.failed("知识库相关性校验服务暂不可用");
         }
         if (chunks.isEmpty()) {
@@ -133,6 +136,7 @@ public final class KbReadTools {
             "listTruncated", snapshot.truncated(),
             "documents", documents));
       } catch (Exception ex) {
+        TaskRetry.propagate(ex, TaskRetry.Reason.RETRIEVAL);
         return ToolResult.failed("知识库元数据服务暂不可用：" + ex.getMessage());
       }
     }
