@@ -3,7 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cancelTaskApi, confirmTaskApi, createTaskApi, createTicketDiagnosisApi, getTaskApi, listTasksApi, streamTaskEvents } from '@/api/agentTask'
+import { cancelTaskApi, confirmTaskApi, createTaskApi, createTicketDiagnosisApi, getTaskApi, getTaskEvidenceApi, listTasksApi, streamTaskEvents } from '@/api/agentTask'
 import { advanceAuthSession } from '@/utils/request/token'
 import AgentConsole from './console.vue'
 
@@ -514,6 +514,197 @@ describe('AgentConsole', () => {
     finishLive()
     await flushPromises()
     wrapper.unmount()
+  })
+
+  it('clears displayed evidence after access is revoked and ignores a late reload', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const task = {
+      id: 'live', goal: '查看证据', status: 'RUNNING', createdAt: '', updatedAt: '', eventVersion: 2,
+    }
+    const marker = {
+      id: 'ev-marker', taskId: 'live', seq: 1, toolName: 'ticket.comment',
+      observationJson: '{"mark":"测试标记"}', confirmed: true,
+    }
+    let releaseLate: (rows: typeof marker[]) => void = () => {}
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task, steps: [] })
+      .mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 403 }))
+      .mockResolvedValue({ task: { ...task, eventVersion: 9, resultText: '迟到结果' }, steps: [],
+        pendingConfirmation: { confirmationId: 'late', tool: 'ticket.comment', title: '迟到确认', preview: {} } })
+    vi.mocked(getTaskEvidenceApi).mockResolvedValueOnce([marker]).mockImplementationOnce(
+      () => new Promise(resolve => { releaseLate = resolve }),
+    )
+    vi.mocked(streamTaskEvents).mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = await mountConsole('/agent/console?taskId=live')
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('加载完整证据')
+      await wrapper.findAll('button').find(button => button.text() === '加载完整证据')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('测试标记')
+      await wrapper.findAll('button').find(button => button.text() === '刷新证据')!.trigger('click')
+      await vi.advanceTimersByTimeAsync(4100)
+      await flushPromises()
+      expect(wrapper.text()).toContain('无权')
+      expect(wrapper.text()).not.toContain('测试标记')
+      expect(wrapper.find('.modal-stub').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('完整工具证据')
+      releaseLate([{ ...marker, id: 'ev-late', observationJson: '{"mark":"迟到标记"}' }])
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(wrapper.text()).not.toContain('测试标记')
+      expect(wrapper.text()).not.toContain('迟到标记')
+      expect(wrapper.text()).not.toContain('迟到结果')
+      expect(wrapper.text()).not.toContain('迟到确认')
+      expect(getTaskApi).toHaveBeenCalledTimes(2)
+      expect(confirmTaskApi).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps evidence and retries after a temporary detail failure', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const task = { id: 'live', goal: '查看证据', status: 'RUNNING', createdAt: '', updatedAt: '', eventVersion: 2 }
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task, steps: [] })
+      .mockRejectedValueOnce(new Error('暂时不可用'))
+      .mockResolvedValueOnce({ task: { ...task, eventVersion: 3 }, steps: [] })
+    vi.mocked(getTaskEvidenceApi).mockResolvedValue([{
+      id: 'ev-marker', taskId: 'live', seq: 1, toolName: 'ticket.comment',
+      observationJson: '{"mark":"测试标记"}', confirmed: false,
+    }])
+    vi.mocked(streamTaskEvents).mockReturnValue(new Promise(() => {}))
+    const wrapper = await mountConsole('/agent/console?taskId=live')
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '加载完整证据')!.trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(4100)
+      await flushPromises()
+      expect(wrapper.text()).toContain('测试标记')
+      expect(wrapper.text()).toContain('重试')
+      await vi.advanceTimersByTimeAsync(3100)
+      await flushPromises()
+      expect(getTaskApi).toHaveBeenCalledTimes(3)
+      expect(wrapper.text()).toContain('测试标记')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('restores the same confirmation after route forward and hides it once handled elsewhere', async () => {
+    const waiting = {
+      task: { id: 'history', goal: '历史目标', status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '', eventVersion: 4 },
+      steps: [],
+      pendingConfirmation: { confirmationId: 'confirm-history', tool: 'ticket.comment', title: '历史确认', preview: { note: '同一确认' } },
+    }
+    const handled = { task: { ...waiting.task, status: 'RUNNING', eventVersion: 5 }, steps: [] }
+    vi.mocked(getTaskApi).mockResolvedValueOnce(waiting).mockResolvedValueOnce(waiting).mockResolvedValueOnce(handled)
+    vi.mocked(streamTaskEvents).mockImplementation(() => new Promise(() => {}))
+    const wrapper = await mountConsole('/agent/console')
+    const router = wrapper.vm.$router
+    try {
+      await router.push({ path: '/agent/console', query: { taskId: 'history' } })
+      await flushPromises()
+      expect(wrapper.get('.modal-stub').text()).toContain('历史确认')
+      expect(wrapper.get('.modal-stub').text()).toContain('同一确认')
+      expect(getTaskApi).toHaveBeenCalledTimes(1)
+      router.back()
+      await flushPromises()
+      router.forward()
+      await flushPromises()
+      expect(wrapper.get('.modal-stub').text()).toContain('历史确认')
+      expect(wrapper.get('.modal-stub').text()).toContain('同一确认')
+      expect(getTaskApi).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(streamTaskEvents).mock.calls.length).toBe(2)
+      expect(vi.mocked(streamTaskEvents).mock.calls[0]![2].aborted).toBe(true)
+      expect(vi.mocked(streamTaskEvents).mock.calls[1]![2].aborted).toBe(false)
+      router.back()
+      await flushPromises()
+      router.forward()
+      await flushPromises()
+      expect(wrapper.find('.modal-stub').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('历史确认')
+      expect(createTaskApi).not.toHaveBeenCalled()
+      expect(confirmTaskApi).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a draft edited before the first snapshot and still loads a selected history goal', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.mocked(streamTaskEvents).mockReturnValue(new Promise(() => {}))
+    vi.mocked(getTaskApi).mockResolvedValueOnce({
+      task: { id: 'task-1', goal: '目标A', status: 'RUNNING', createdAt: '', updatedAt: '', eventVersion: 1 },
+      steps: [],
+    }).mockResolvedValueOnce({
+      task: { id: 'history', goal: '历史目标', status: 'DONE', resultText: '历史结果', createdAt: '', updatedAt: '', eventVersion: 2 },
+      steps: [],
+    })
+    const wrapper = await mountConsole()
+    try {
+      await wrapper.get('textarea').setValue('目标A')
+      await wrapper.findAll('button').find(button => button.text() === '启动任务')!.trigger('click')
+      await flushPromises()
+      await wrapper.get('textarea').setValue('草稿B')
+      await vi.advanceTimersByTimeAsync(1510)
+      await flushPromises()
+      expect(wrapper.get('textarea').element.value).toBe('草稿B')
+      await wrapper.vm.$router.push('/agent/console?taskId=history')
+      await flushPromises()
+      expect(wrapper.get('textarea').element.value).toBe('历史目标')
+      expect(createTaskApi).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a newer draft when the stream ends before the first snapshot', async () => {
+    let endStream: () => void = () => {}
+    vi.mocked(createTaskApi).mockResolvedValueOnce({ taskId: 'job' })
+    vi.mocked(streamTaskEvents).mockImplementationOnce(() => new Promise<void>(resolve => { endStream = resolve }))
+    vi.mocked(getTaskApi).mockResolvedValueOnce({
+      task: { id: 'job', goal: 'A', createdAt: '', updatedAt: '', status: 'RUNNING', eventVersion: 1 },
+      steps: [],
+    })
+    const wrapper = await mountConsole()
+    try {
+      await wrapper.get('textarea').setValue('A')
+      await wrapper.findAll('button').find(button => button.text() === '启动任务')!.trigger('click')
+      await flushPromises()
+      await wrapper.get('textarea').setValue('B')
+      endStream()
+      await flushPromises()
+      expect(wrapper.find('.recovery').exists()).toBe(true)
+      expect(wrapper.get('textarea').element.value).toBe('B')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('clears the recent task goal after the account loses access', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const task = {
+      id: 'job', goal: 'private-goal-22', createdAt: '', updatedAt: '', status: 'RUNNING', eventVersion: 1,
+    }
+    const denied = Object.assign(new Error('denied'), { code: 403 })
+    vi.mocked(listTasksApi).mockResolvedValueOnce([task]).mockRejectedValueOnce(denied)
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task, steps: [] }).mockRejectedValueOnce(denied)
+    vi.mocked(streamTaskEvents).mockImplementationOnce(() => new Promise(() => {}))
+    const wrapper = await mountConsole('/agent/console?taskId=job')
+    try {
+      expect(wrapper.get('.recent-goal').text()).toBe(task.goal)
+      await vi.advanceTimersByTimeAsync(4100)
+      await flushPromises()
+      expect(wrapper.text()).toContain('无权')
+      expect(wrapper.text()).not.toContain(task.goal)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('does not cancel a stopped task using a newer auth session', async () => {

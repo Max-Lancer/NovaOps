@@ -42,6 +42,8 @@ const suggestions = [
 ]
 
 const goal = ref('')
+// 用户刚提交并可能继续编辑的任务。断线后的补查不能把草稿填回原目标。
+let startedTaskId = ''
 const running = ref(false)
 const taskId = ref('')
 const planSteps = ref<PlanStepView[]>([])
@@ -237,6 +239,7 @@ const run = async () => {
     }
     if (!isCurrentRun(live)) return
     taskId.value = id
+    startedTaskId = id
     if (linkedTask.value && linkedTask.value !== id) {
       currentRun = undefined
       running.value = false
@@ -304,12 +307,29 @@ const onCancelTask = () => {
   void cancelStoppedRun(live)
 }
 
+let recentEpoch = 0
+const failureCode = (error: unknown) => {
+  const failure = error as { code?: number; response?: { status?: number } }
+  return failure.response?.status ?? failure.code
+}
+const clearCachedTaskLists = () => {
+  recentEpoch++
+  statsRequest++
+  recentTasks.value = []
+  stats.value = null
+}
 const refreshRecent = async () => {
+  const epoch = recentEpoch
   const sessionVersion = getAuthSessionVersion()
   try {
     const items = await listTasksApi()
-    if (ownsSession(sessionVersion)) recentTasks.value = items
-  } catch { /* 列表失败不打断主流程 */ }
+    if (epoch !== recentEpoch || !ownsSession(sessionVersion)) return
+    recentTasks.value = items
+  } catch (caught) {
+    if (epoch !== recentEpoch || !ownsSession(sessionVersion)) return
+    // 账号权限整体失效时，撤权前已经发出的列表响应也不能再写回。
+    if (failureCode(caught) === 401 || failureCode(caught) === 403) clearCachedTaskLists()
+  }
 }
 
 let statsRequest = 0
@@ -326,7 +346,9 @@ const applySnapshot = (detail: AgentTaskDetail) => {
   const id = detail.task.id
   if (snapshot.value?.task.id === id && (detail.task.eventVersion ?? 0) < (snapshot.value.task.eventVersion ?? 0)) return
   const previous = snapshot.value?.task
-  if (previous?.id !== id) goal.value = detail.task.goal
+  // 当前这次执行的快照只同步进度，不能覆盖用户在等待详情时改过的草稿。
+  // 从历史任务进入时 currentRun 不属于该任务，仍然载入它自己的目标。
+  if (previous?.id !== id && currentRun?.id !== id && id !== startedTaskId) goal.value = detail.task.goal
   if (detail.task.status === 'RUNNING' && (previous?.phase !== detail.task.phase
     || previous?.recoveryCount !== detail.task.recoveryCount || previous?.retryCount !== detail.task.retryCount)) {
     void refreshStats()
@@ -400,13 +422,25 @@ const track = (id: string, live?: TaskRun) => {
     failed: (error, permanent) => {
       if (!current()) return
       if (permanent) {
+        const code = failureCode(error)
+        historyRequest++
+        stopHistoryPolling()
         clearConfirmation()
         snapshot.value = undefined
         result.value = ''
         goal.value = ''
         planSteps.value = []
         executed.value = []
+        planAt.value = undefined
+        resultAt.value = undefined
         needsReview.value = false
+        historyRunning.value = false
+        pollingNotice.value = ''
+        viewingHistory.value = false
+        startedTaskId = ''
+        taskId.value = ''
+        if (code === 401 || code === 403) clearCachedTaskLists()
+        else if (code === 404) recentTasks.value = recentTasks.value.filter(item => item.id !== id)
         errorText.value = '任务不存在或已无权访问。'
         return
       }
@@ -429,6 +463,7 @@ const track = (id: string, live?: TaskRun) => {
 
 const openHistory = (id: string, refresh = false) => {
   if (running.value) return
+  if (id !== startedTaskId) startedTaskId = ''
   if (refresh && tracking && id === taskId.value) {
     void tracking.refresh()
     return
@@ -488,7 +523,12 @@ watch([diagnosisTicketId, linkedTask, () => route.path], ([ticket, id, path], pr
     historyRunning.value = false
     pollingNotice.value = ''
   }
-  if (!id || id === taskId.value) return
+  if (!id) return
+  // 返回后再前进时，任务 ID 没变，但订阅已经停掉，需要按当前详情恢复确认框。
+  if (id === taskId.value) {
+    if (!tracking && !running.value) void openHistory(id)
+    return
+  }
   if (running.value) {
     if (!currentRun?.id) return
     currentRun.controller.abort()
@@ -507,6 +547,7 @@ const startNew = () => {
   clearConfirmation()
   viewingHistory.value = false
   if (needsReview.value || pollingNotice.value) goal.value = ''
+  startedTaskId = ''
   pollingNotice.value = ''
   needsReview.value = false
   taskId.value = ''
