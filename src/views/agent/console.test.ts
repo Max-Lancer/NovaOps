@@ -1,11 +1,13 @@
 import { defineComponent } from 'vue'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cancelTaskApi, confirmTaskApi, createTaskApi, createTicketDiagnosisApi, getTaskApi, listTasksApi, streamTaskEvents } from '@/api/agentTask'
 import { advanceAuthSession } from '@/utils/request/token'
 import AgentConsole from './console.vue'
+
+enableAutoUnmount(afterEach)
 
 type EventHandler = (event: string, data: Record<string, unknown>) => void
 

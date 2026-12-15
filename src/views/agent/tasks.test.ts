@@ -1,9 +1,11 @@
 import { defineComponent } from 'vue'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentTasks from './tasks.vue'
 import type * as agentTaskApi from '@/api/agentTask'
+
+enableAutoUnmount(afterEach)
 
 type EventHandler = (event: string, data: Record<string, unknown>) => void
 
