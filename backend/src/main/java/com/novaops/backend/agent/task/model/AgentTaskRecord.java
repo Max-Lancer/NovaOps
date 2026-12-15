@@ -11,6 +11,25 @@ public class AgentTaskRecord {
   private String errorText;
   private String createdAt;
   private String updatedAt;
+  private long eventVersion;
+  private String phase;
+  private long retryCount;
+  private long recoveryCount;
+  private String retryAt;
+  private String retryReason;
+
+  public long getEventVersion() { return eventVersion; }
+  public void setEventVersion(long value) { eventVersion = value; }
+  public String getPhase() { return phase; }
+  public void setPhase(String value) { phase = value; }
+  public long getRetryCount() { return retryCount; }
+  public void setRetryCount(long value) { retryCount = value; }
+  public long getRecoveryCount() { return recoveryCount; }
+  public void setRecoveryCount(long value) { recoveryCount = value; }
+  public String getRetryAt() { return retryAt; }
+  public void setRetryAt(String value) { retryAt = value; }
+  public String getRetryReason() { return retryReason; }
+  public void setRetryReason(String value) { retryReason = value; }
 
   public String getId() {
     return id;

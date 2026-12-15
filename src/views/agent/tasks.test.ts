@@ -139,6 +139,33 @@ describe('AgentTasks', () => {
     wrapper.unmount()
   })
 
+  it('filters queued retries and ignores a late response for the previous selection', async () => {
+    const { listTasksApi, getTaskApi, streamTaskEvents } = await api()
+    const retry = { ...doneTask, status: 'RUNNING', phase: 'WAITING_RETRY', retryCount: 2, retryReason: 'MODEL',
+      retryAt: '2026-12-15T04:00:00', eventVersion: 4, resultText: null }
+    vi.mocked(listTasksApi).mockResolvedValueOnce([failedTask, retry])
+    let finish!: (value: agentTaskApi.AgentTaskDetail) => void
+    vi.mocked(getTaskApi).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ task: retry, steps: [], timeline: [
+        { version: 4, type: 'RETRY', reason: 'MODEL', createdAt: '2026-12-15T03:59:50' },
+      ] })
+    vi.mocked(streamTaskEvents).mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = await mountTasks()
+    try {
+      await wrapper.findAll('.task-item')[0]!.trigger('click')
+      await wrapper.findAll('.filter-chips button').find(b => b.text() === '等待重试')!.trigger('click')
+      expect(wrapper.findAll('.task-item')).toHaveLength(1)
+      await wrapper.get('.task-item').trigger('click')
+      await flushPromises()
+      finish({ task: failedTask, steps: [] })
+      await flushPromises()
+      expect(wrapper.get('.recovery').text()).toContain('重试 2 次')
+      expect(wrapper.get('.recovery').text()).toContain('模型服务繁忙')
+      expect(wrapper.get('.recovery').text()).toContain('04:00:00')
+      expect(wrapper.get('.recovery').text()).toContain('安排重试')
+    } finally { wrapper.unmount() }
+  })
+
   it('shows step timeline and audit details of a selected task', async () => {
     const { getTaskApi, getTaskAuditsApi, getTaskEvidenceApi } = await api()
     vi.mocked(getTaskApi).mockResolvedValue({

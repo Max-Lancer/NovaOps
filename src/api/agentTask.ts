@@ -6,6 +6,12 @@ export interface AgentTaskDto {
   id: string
   goal: string
   status: string
+  phase?: string
+  eventVersion?: number
+  recoveryCount?: number
+  retryCount?: number
+  retryReason?: string | null
+  retryAt?: string | null
   planJson?: string | null
   resultText?: string | null
   errorText?: string | null
@@ -60,6 +66,9 @@ export interface AgentTaskEvidenceDto {
 
 export interface AgentTaskStatsDto {
   total: number
+  retryCount?: number
+  recoveryCount?: number
+  waitingRetry?: number
   byStatus: Record<string, number>
   successRate: number
   avgSteps: number
@@ -78,7 +87,16 @@ export const confirmTaskApi = (id: string, confirmationId: string, approved: boo
 export const cancelTaskApi = (id: string, authSessionVersion?: number) =>
   request.post<null>(`/agent/tasks/${id}/cancel`, undefined, { authSessionVersion })
 
+export interface TaskTransition {
+  version: number
+  type: string
+  stepId?: string | null
+  reason?: string | null
+  createdAt: string
+}
+
 export interface AgentTaskDetail {
+  timeline?: TaskTransition[]
   task: AgentTaskDto
   steps: AgentTaskStepDto[]
   pendingConfirmation?: AgentTaskPendingConfirmation | null
@@ -86,7 +104,7 @@ export interface AgentTaskDetail {
 }
 
 export const getTaskApi = (id: string) =>
-  request.get<AgentTaskDetail>(`/agent/tasks/${id}`)
+  request.get<AgentTaskDetail>(`/agent/tasks/${id}`, { skipErrorToast: true })
 
 export const listTasksApi = () => request.get<AgentTaskDto[]>('/agent/tasks')
 

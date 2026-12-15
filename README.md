@@ -144,6 +144,7 @@ mysql -uroot -p novaops < backend/sql/migration_agent_task_evidence.sql
 mysql -uroot -p novaops < backend/sql/migration_agent_confirmation.sql
 mysql -uroot -p novaops < backend/sql/migration_agent_execution.sql
 mysql -uroot -p novaops < backend/sql/migration_agent_lease.sql
+mysql -uroot -p novaops < backend/sql/migration_agent_recovery.sql
 mysql -uroot -p novaops < backend/sql/migration_ticket_due_date.sql
 mysql -uroot -p novaops < backend/sql/migration_ticket_messages.sql
 mysql -uroot -p novaops < backend/sql/migration_ticket_message_read.sql
@@ -289,16 +290,17 @@ Agent 对话会先返回受控路由结果（`route` 事件），并根据路由
 
 该接口必须返回 `text/event-stream`。前端发现 HTTP 200 携带普通 JSON 错误体时，会读取其中的 `message` 并显示错误，不再产生空白 AI 气泡。
 
-#### Agent 任务恢复（校招线第三阶段）
+#### Agent 任务恢复（校招线专项第 4 步）
 
 **部署范围** 所有后端实例必须使用相同版本并连接同一 MySQL 8 主库。检查点、租约、回执与工单业务必须共用同一数据源和事务管理器。任务 ID 和批准步骤 ID 一起标识一次写操作。用户新建的另一项任务有独立的执行记录。
 
-**升级** 先停止接收任务，处理完原版本待确认操作和运行中的任务，备份数据库并停止旧实例。已安装第二阶段的库只需执行最后一条命令，第一阶段的库需执行后两条。新库直接使用新版初始化脚本。已有库不要执行会删表的 `novaops_init.sql` 或 `add_agent_module.sql`。
+**升级** 先停止接收任务，处理完原版本待确认操作和运行中的任务，备份数据库并停止旧实例。已有租约表的第三步库仅执行最后一条命令，第二步库执行最后两条，第一步库执行最后三条。新库直接使用新版初始化脚本。已有库不要执行会删表的 `novaops_init.sql` 或 `add_agent_module.sql`。
 
 ```bash
 mysql -u root -p novaops < backend/sql/migration_agent_confirmation.sql
 mysql -u root -p novaops < backend/sql/migration_agent_execution.sql
 mysql -u root -p novaops < backend/sql/migration_agent_lease.sql
+mysql -u root -p novaops < backend/sql/migration_agent_recovery.sql
 ```
 
 **执行权** 每个服务实例启动时生成独立的 `worker_id`。领取任务时递增 `lease_epoch`，按数据库时钟持有 60 秒租约，每 15 秒为未结束的派发续租。等待确认、进入退避或任务结束时释放租约，保留版本号和已用重试次数。启动时及每隔 5 秒扫描一次，未过期的租约不得接管。扫描间隔和数据库负载会影响实际恢复时间。
@@ -315,13 +317,17 @@ mysql -u root -p novaops < backend/sql/migration_agent_lease.sql
 | 超时无法确认写入结果、运行快照损坏或远端 MCP 调用超时、中断 | 标记 `NEEDS_REVIEW`，停止自动推进。不要直接重跑任务。 |
 | 历史任务没有运行检查点 | 不推断批准或自动重放。原清扫策略继续处理失效会话。 |
 
-工作台实时连接断开后会定期查询当前任务详情，可继续停止尚未执行的任务。重启时，涉及远端工具的待执行计划会等首次 MCP 工具发现完成后再恢复。若发现完成后仍缺少所需工具，则转人工核对。
+**恢复监控** 任务中心可按等待执行、等待重试和恢复中筛选。`GET /api/agent/tasks/{id}` 返回 `task.phase`、`task.eventVersion`、`task.recoveryCount`、`task.retryCount` 及 `timeline`。`agent_task_event` 的版本号在每个任务内递增，按提交顺序展示，旧任务不补录历史。`GET /api/agent/tasks/stats` 按当前用户汇总恢复执行开始次数、已安排重试次数和当前等待重试的任务数。一次重试实际开始执行时也可能计入恢复次数，两个累计值不可相加。
+
+工作台和任务中心收到 SSE 后查询已提交详情，断线时退避重连。连到没有本地执行会话的实例或连接静默时，定期查询同一主库的任务详情。重启时，涉及远端工具的待执行计划会等首次 MCP 工具发现完成后再恢复。若发现完成后仍缺少所需工具，则转人工核对。
 
 **核对** 在任务中心筛选“待人工核对”，查看工单、执行步骤和审计。按 `task_id`、`step_id` 对照 `agent_task_confirmation` 与 `agent_tool_execution`，确认业务是否已发生。待确认快照损坏时详情接口返回 `pendingConfirmationError` 并保留历史，不提供批准入口。核对完成后再决定是否单独创建未完成事项。当前版本不提供强制重放功能。检查点和回执可能包含业务数据，按工单的访问和保留策略管理。
 
-**回退** 停止新任务，等待运行中、退避中和待确认任务清空并核对结果不明的工单。备份数据库，停止全部新版实例，再以单实例运行第二阶段版本。旧版本不校验租约，禁止混跑。保留 `agent_task_lease` 用于核查，回退无需删表。
+**回退** 停止新任务，等待运行中、退避中和待确认任务清空并核对结果不明的工单。备份数据库，停止全部新版实例，再部署第三步版本。保留 `agent_task_event` 和 `agent_task_lease` 用于核查，回退无需删表。禁止混跑。若退至不校验租约的第二步版本，只能运行一个实例。
 
-**验收** 在 `backend` 运行 `mvn test`。默认用 H2 测试故障、权限、超时、并发和事务回滚。要验证真实崩溃场景，先创建独占的临时 MySQL 8 库并导入新版 `novaops_init.sql`。配置环境变量 `NOVAOPS_AGENT_TEST_MYSQL_URL`、`NOVAOPS_AGENT_TEST_MYSQL_USER`、`NOVAOPS_AGENT_TEST_MYSQL_PASSWORD`，运行 `mvn "-Dtest=AgentExecutionCrashMySqlTest,ConfirmationRecoveryTest" test`。测试子 JVM 在备注与回执提交后立即退出，父进程重建两个服务实例并发接管，核对备注、回执、证据、审计各一条且任务完成。另有用例在写入前阻塞一个实例，分别由另一实例取消或接管，再放行原实例。测试直接调早数据库中的到期时间。测试使用模型与鉴权替身，会写入测试工单，不可连接共享库。现有工单会话集成测试另需 `NOVAOPS_TICKET_CHAT_MYSQL_*` 同名后缀变量。
+**验收** 在 `backend` 运行 `mvn test`。默认使用 H2，未配置专用库或容器时跳过 MySQL 用例。Docker 可用时，在 `backend` 运行 `mvn "-Dnovaops.mysql.container=true" test` 与 CI 对齐。Testcontainers 启动独立 MySQL，验证重复迁移、事务回滚和旧数据可读性，再运行崩溃恢复及工单并发测试。CI 会检查测试报告是否缺失或跳过。容器内的事务回滚检查不覆盖旧版应用重新部署。
+
+若使用自行管理的测试库，先创建独占的临时 MySQL 8 库并导入新版 `novaops_init.sql`。配置环境变量 `NOVAOPS_AGENT_TEST_MYSQL_URL`、`NOVAOPS_AGENT_TEST_MYSQL_USER`、`NOVAOPS_AGENT_TEST_MYSQL_PASSWORD`，运行 `mvn "-Dtest=AgentExecutionCrashMySqlTest,ConfirmationRecoveryTest" test`。测试子 JVM 在备注与回执提交后立即退出，父进程重建两个服务实例并发接管，核对备注、回执、证据、审计各一条且任务完成。另有用例在写入前阻塞一个实例，分别由另一实例取消或接管，再放行原实例。测试直接调早数据库中的到期时间。测试使用模型与鉴权替身，会写入测试工单，不可连接共享库。现有工单会话集成测试另需 `NOVAOPS_TICKET_CHAT_MYSQL_*` 同名后缀变量。
 
 ### 工单
 

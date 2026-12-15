@@ -245,7 +245,8 @@ describe('AgentConsole', () => {
       await flushPromises()
       expect(wrapper.vm.$router.currentRoute.value.query.taskId).toBe('task-diagnosis')
       expect(wrapper.text()).toContain('旧报告')
-      expect(wrapper.get('.modal-stub').text()).toContain('旧确认')
+      // A delayed confirmation after the terminal result must not reopen the dialog.
+      expect(wrapper.find('.modal-stub').exists()).toBe(false)
       await wrapper.vm.$router.push('/agent/console?ticketId=B&taskId=task-diagnosis')
       emit('result', { summary: '延迟报告' })
       emit('confirm_required', { confirmationId: 'late' })
@@ -338,6 +339,34 @@ describe('AgentConsole', () => {
     expect(getTaskApi).toHaveBeenNthCalledWith(1, 'one')
     expect(getTaskApi).toHaveBeenNthCalledWith(2, 'two')
     second.unmount()
+  })
+
+  it('renders recovery counters and suppresses a replayed consumed approval', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const task = { id: 'replay', goal: '处理', status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '',
+      recoveryCount: 2, retryCount: 1, eventVersion: 5 }
+    const waiting = { task, pendingConfirmation: { confirmationId: 'used', tool: 'ticket.comment', title: '备注' }, steps: [] }
+    vi.mocked(getTaskApi).mockResolvedValueOnce(waiting).mockResolvedValueOnce(waiting)
+      .mockResolvedValueOnce({ task: { ...task, eventVersion: 7, status: 'RUNNING', phase: 'RECOVERING' }, steps: [] })
+    vi.mocked(streamTaskEvents).mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = await mountConsole('/agent/console?taskId=replay')
+    try {
+      expect(wrapper.get('.recovery').text()).toContain('恢复 2 次')
+      await wrapper.get('.modal-stub').findAll('button').find(b => b.text() === '确认执行')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.modal-stub').exists()).toBe(false)
+      await wrapper.get('textarea').setValue('编辑中的目标')
+      const replay = vi.mocked(streamTaskEvents).mock.calls[0]![1]
+      replay('confirm_required', { confirmationId: 'used', leaseEpoch: 1 })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(wrapper.get('.recovery').text()).toContain('恢复中')
+      expect(wrapper.get('textarea').element.value).toBe('编辑中的目标')
+      expect(wrapper.find('.modal-stub').exists()).toBe(false)
+      expect(confirmTaskApi).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('restores confirm dialog from pending task detail and re-pulls detail after approval', async () => {

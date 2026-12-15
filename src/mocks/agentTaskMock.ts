@@ -7,6 +7,7 @@ import { createTicketComment, getTicketDetail } from './ticketDb'
 import { getAssetDetail } from './assetDb'
 
 interface MockTask {
+  timeline: import('@/api/agentTask').TaskTransition[]
   owner: string
   record: AgentTaskDto
   steps: AgentTaskStepDto[]
@@ -21,8 +22,16 @@ interface MockTask {
 const tasks = new Map<string, MockTask>()
 const sampleTicketId = 'A-TICKET-0001'
 
+const transition = (task: MockTask, type: string, stepId?: string) => {
+  const version = task.timeline.length + 1
+  task.timeline.push({ version, type, stepId, createdAt: new Date().toISOString() })
+  task.record.eventVersion = version
+}
+
 const updateStatus = (task: MockTask, status: string) => {
   task.record.status = status
+  task.record.phase = status
+  transition(task, status)
   task.record.updatedAt = new Date().toISOString()
 }
 
@@ -32,7 +41,9 @@ export const createMockTask = (owner: string, goal: string, diagnosisTicketId?: 
   tasks.set(id, {
     owner,
     diagnosisTicketId,
-    record: { id, goal, status: 'CREATED', createdAt, updatedAt: createdAt },
+    timeline: [{ type: 'QUEUED', version: 1, createdAt }],
+    record: { id, goal, status: 'CREATED', phase: 'QUEUED', retryCount: 0, recoveryCount: 0,
+      eventVersion: 1, createdAt, updatedAt: createdAt },
     steps: [], audits: [], evidence: [],
   })
   return { taskId: id }
@@ -64,6 +75,7 @@ export const getMockTaskStats = (owner: string): AgentTaskStatsDto => {
   }
   const finished = (byStatus.DONE || 0) + (byStatus.FAILED || 0) + (byStatus.CANCELLED || 0)
   return {
+    recoveryCount: 0, retryCount: 0, waitingRetry: 0,
     total: items.length, byStatus, successRate: finished ? (byStatus.DONE || 0) / finished : 0,
     avgSteps: items.length ? steps / items.length : 0, writeOperations, confirmedOperations,
   }
@@ -88,6 +100,7 @@ const recordTool = (task: MockTask, tool: string, title: string, args: Record<st
   })
   addAudit(task, tool, args, typeof result === 'string' ? { message: result } : result,
     tool === 'ticket.comment', confirmed)
+  transition(task, 'STEP', task.steps[task.steps.length - 1]?.id)
   task.stream?.send('step', { seq, tool, title, status: 'DONE', observation: payload, at })
   if (typeof result !== 'string') {
     const evidence = { id: crypto.randomUUID(), taskId: task.record.id, seq, toolName: tool, observationJson: payload, confirmed }
@@ -124,6 +137,7 @@ const prepareDiagnosis = (task: MockTask, writer: MockSseWriter, canComment: boo
     ...assets.map(() => ({ tool: 'asset.detail', title: '查看关联资产' })),
     ...(canSearch ? [{ tool: 'kb.search', title: '检索处理资料' }] : []),
   ]
+  task.record.planJson = JSON.stringify(plan)
   writer.send('plan', { steps: plan.map((step, index) => ({ ...step, seq: index + 1 })), at: Date.now() })
   recordTool(task, 'ticket.detail', '查看工单', { ticketId: ticket.id },
     { id: ticket.id, title: ticket.title, status: ticket.status })
@@ -157,7 +171,14 @@ const prepareDiagnosis = (task: MockTask, writer: MockSseWriter, canComment: boo
 }
 
 export const openMockTaskStream = (task: MockTask, canComment: boolean, permissions: string[]) => {
-  if (task.record.status !== 'CREATED') return undefined
+  if (task.record.status !== 'CREATED') {
+    if (!['RUNNING', 'AWAITING_CONFIRM'].includes(task.record.status)) return undefined
+    return mockSseResponse(writer => {
+      task.stream = writer
+      writer.send('plan', { taskId: task.record.id, leaseEpoch: 1 })
+      return () => { if (task.stream === writer) task.stream = undefined }
+    })
+  }
   updateStatus(task, 'RUNNING')
 
   const goal = task.record.goal
@@ -167,14 +188,16 @@ export const openMockTaskStream = (task: MockTask, canComment: boolean, permissi
   const offerConfirmation = Boolean(wantsComment && ticketId && note && canComment)
   return mockSseResponse((writer) => {
     task.stream = writer
+    writer.send('plan', { taskId: task.record.id, leaseEpoch: 1 })
     if (task.diagnosisTicketId) {
       prepareDiagnosis(task, writer, canComment, permissions)
-      return () => { task.stream = undefined }
+      return () => { if (task.stream === writer) task.stream = undefined }
     }
     const plan = [{ seq: 1, tool: 'ticket.detail', title: '查看工单', why: '核对工单编号和当前状态' }]
     if (offerConfirmation) {
       plan.push({ seq: 2, tool: 'ticket.comment', title: '添加工单备注', why: '预览备注并等待人工确认' })
     }
+    task.record.planJson = JSON.stringify(plan)
     writer.send('plan', { steps: plan, at: Date.now() })
 
     setTimeout(() => {
@@ -204,7 +227,7 @@ export const openMockTaskStream = (task: MockTask, canComment: boolean, permissi
     }, 480)
 
     // 关闭客户端页面后，挂起请求仍可通过任务详情找回。
-    return () => { task.stream = undefined }
+    return () => { if (task.stream === writer) task.stream = undefined }
   })
 }
 
@@ -212,6 +235,7 @@ export const confirmMockTask = (task: MockTask, confirmationId: string, approved
   const pending = task.pending
   if (!pending || task.record.status !== 'AWAITING_CONFIRM' || pending.confirmationId !== confirmationId) return false
   task.pending = undefined
+  transition(task, approved ? 'APPROVED' : 'REJECTED')
   const ticketId = String(pending.args?.ticketId ?? '')
   const content = String(pending.args?.content ?? '')
   if (approved) {

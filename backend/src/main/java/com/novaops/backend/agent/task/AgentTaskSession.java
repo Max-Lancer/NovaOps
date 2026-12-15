@@ -95,6 +95,9 @@ public class AgentTaskSession {
       // 引擎时间戳并入 SSE 载荷，前端据此计算每步相对耗时
       java.util.Map<String, Object> data = new java.util.LinkedHashMap<>(event.payload());
       data.put("at", event.at());
+      // A live stream is only a notification channel. Clients reconcile with committed detail.
+      data.put("taskId", taskId);
+      data.put("leaseEpoch", state.ctx().lease() == null ? 0L : state.ctx().lease().epoch());
       emitter.send(SseEmitter.event().name(event.type()).data(data));
       if (terminal && isTerminalEvent(event)) {
         emitter.complete();

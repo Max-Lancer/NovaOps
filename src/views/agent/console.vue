@@ -8,17 +8,17 @@ import {
   confirmTaskApi,
   createTaskApi,
   createTicketDiagnosisApi,
-  getTaskApi,
   getTaskStatsApi,
   listTasksApi,
-  streamTaskEvents,
 } from '@/api/agentTask'
-import type { AgentTaskDto, AgentTaskStatsDto } from '@/api/agentTask'
+import type { AgentTaskDto, AgentTaskStatsDto, AgentTaskDetail } from '@/api/agentTask'
+import { observeTask } from './taskSync'
+import TaskRecovery from '@/components/agent/TaskRecovery.vue'
 import TaskTimeline from '@/components/agent/TaskTimeline.vue'
 import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
 import type { TaskStepView } from '@/components/agent/TaskTimeline.vue'
 import { parseStepObservation, stepSpanText } from '@/utils/taskStep'
-import { reviewMessage, taskDetailStatus, taskStatusColor, taskStatusLabel } from './taskStatus'
+import { reviewMessage, taskDetailStatus, taskPhase, taskStatusColor, taskStatusLabel } from './taskStatus'
 import { getAuthSessionVersion } from '@/utils/request/token'
 
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
@@ -53,10 +53,14 @@ const active = ref(true)
 const result = ref('')
 const errorText = ref('')
 const needsReview = ref(false)
+const snapshot = ref<AgentTaskDetail>()
+const consumed = new Set<string>()
 const recentTasks = ref<AgentTaskDto[]>([])
 // 详情和最近任务可能并发返回，迟到的列表不能覆盖当前任务的核对提示。
 const recentStatus = (item: AgentTaskDto) =>
-  item.id === taskId.value && needsReview.value ? 'NEEDS_REVIEW' : item.status
+  item.id === taskId.value && needsReview.value ? 'NEEDS_REVIEW'
+    : taskPhase(snapshot.value?.task.id === item.id && (snapshot.value.task.eventVersion ?? 0) >= (item.eventVersion ?? 0)
+      ? snapshot.value.task : item)
 const stats = ref<AgentTaskStatsDto | null>(null)
 const viewingHistory = ref(false)
 const pollingNotice = ref('')
@@ -66,14 +70,17 @@ const historyRunning = ref(false)
 let currentRun: TaskRun | undefined
 let ticketVersion = 0
 let historyRequest = 0
-let historyTimer: ReturnType<typeof setTimeout> | undefined
+let tracking: ReturnType<typeof observeTask> | undefined
 const linkedTask = computed(() =>
   route.path === AGENT_CONSOLE && typeof route.query.taskId === 'string' ? route.query.taskId : '',
 )
 const diagnosisTicketId = computed(() =>
   route.path === AGENT_CONSOLE && typeof route.query.ticketId === 'string' ? route.query.ticketId : '',
 )
-const stopHistoryPolling = () => clearTimeout(historyTimer)
+const stopHistoryPolling = () => {
+  tracking?.stop()
+  tracking = undefined
+}
 
 const selectHistory = (id: string) => {
   void router.push({ path: AGENT_CONSOLE, query: { taskId: id } })
@@ -115,7 +122,7 @@ const cancelStoppedRun = async (run: TaskReference) => {
   cancelling.value = run.id
   try {
     await cancelTaskApi(run.id, run.sessionVersion)
-    if (viewingHistory.value) followTask(run, '正在核对取消结果。')
+    if (viewingHistory.value || snapshot.value?.task.id === run.id) followTask(run, '正在核对取消结果。')
   } catch (caught) {
     const error = caught as { message?: string; response?: { data?: { message?: string } } }
     const reason = error?.response?.data?.message || error?.message || '请检查任务状态'
@@ -204,7 +211,8 @@ const run = async () => {
     stopped: false,
   }
   currentRun = live
-  let terminal = false
+  let attached = false
+  snapshot.value = undefined
   stopHistoryPolling()
   historyRequest++
   running.value = true
@@ -237,21 +245,18 @@ const run = async () => {
     }
     if (!linkedTask.value) await rememberTask(id)
     if (!isCurrentRun(live)) return
-    await streamTaskEvents(id, (event, data) => {
-      if (!isCurrentRun(live)) return
-      if (event === 'result' || event === 'error') terminal = true
-      handleEvent(event, data)
-    }, live.controller.signal)
+    attached = true
+    track(id, live)
   } catch (caught) {
     if (isCurrentRun(live) && (caught as Error).name !== 'AbortError') {
       errorText.value = (caught as Error).message || '任务执行失败'
       message.error(errorText.value)
     }
   } finally {
-    if (isCurrentRun(live)) {
+    if (!attached && isCurrentRun(live)) {
       currentRun = undefined
       running.value = false
-      if (!terminal) followTask(live, '实时连接已断开，正在定期查询任务进度。')
+      if (live.id) followTask(live, '正在定期查询任务进度。')
       void refreshRecent()
       void refreshStats()
     }
@@ -269,13 +274,14 @@ const onConfirm = async (approved: boolean) => {
   try {
     await confirmTaskApi(id, pending.confirmationId, approved)
     if (!isCurrent()) return
+    consumed.add(pending.confirmationId)
     if (confirmInfo.value === pending) clearConfirmation()
-    // 历史恢复场景没有活动 SSE 流：确认/拒绝后重拉详情刷新时间线
-    if (viewingHistory.value && taskId.value === id) {
-      await openHistory(id)
-    }
+    if (taskId.value === id) await tracking?.refresh()
   } catch (caught) {
-    if (isCurrent()) message.error((caught as Error).message || '确认失败')
+    if (isCurrent() && taskId.value === id) {
+      message.error((caught as Error).message || '确认失败')
+      await tracking?.refresh()
+    }
   } finally {
     if (isCurrent()) confirmSubmitting.value = false
   }
@@ -289,6 +295,7 @@ const onCancelTask = () => {
     }
     return
   }
+  stopHistoryPolling()
   live.stopped = true
   currentRun = undefined
   running.value = false
@@ -305,93 +312,143 @@ const refreshRecent = async () => {
   } catch { /* 列表失败不打断主流程 */ }
 }
 
+let statsRequest = 0
 const refreshStats = async () => {
+  const request = ++statsRequest
   const sessionVersion = getAuthSessionVersion()
   try {
     const nextStats = await getTaskStatsApi()
-    if (ownsSession(sessionVersion)) stats.value = nextStats
+    if (request === statsRequest && ownsSession(sessionVersion)) stats.value = nextStats
   } catch { /* 统计失败不打断主流程 */ }
 }
 
-const openHistory = async (id: string, refresh = false) => {
+const applySnapshot = (detail: AgentTaskDetail) => {
+  const id = detail.task.id
+  if (snapshot.value?.task.id === id && (detail.task.eventVersion ?? 0) < (snapshot.value.task.eventVersion ?? 0)) return
+  const previous = snapshot.value?.task
+  if (previous?.id !== id) goal.value = detail.task.goal
+  if (detail.task.status === 'RUNNING' && (previous?.phase !== detail.task.phase
+    || previous?.recoveryCount !== detail.task.recoveryCount || previous?.retryCount !== detail.task.retryCount)) {
+    void refreshStats()
+  }
+  snapshot.value = detail
+  taskId.value = id
+  result.value = detail.task.resultText || ''
+  const status = taskDetailStatus(detail)
+  historyRunning.value = status === 'RUNNING'
+  needsReview.value = status === 'NEEDS_REVIEW'
+  errorText.value = detail.pendingConfirmationError || detail.task.errorText || ''
+  if (detail.task.planJson) {
+    try {
+      const plan: unknown = JSON.parse(detail.task.planJson)
+      if (Array.isArray(plan)) handleEvent('plan', { steps: plan })
+    } catch { planSteps.value = [] }
+  } else planSteps.value = []
+  planAt.value = undefined
+  resultAt.value = undefined
+  executed.value = detail.steps
+    .filter((step) => step.kind === 'tool' || step.kind === 'summary')
+    .map((step, index) => {
+      const parsed = parseStepObservation(step.observationJson)
+      return {
+        id: step.id,
+        seq: step.seq ?? index + 1,
+        tool: step.toolName || '',
+        title: step.toolName || step.kind,
+        status: step.status,
+        observation: parsed.observation,
+        at: parsed.at,
+      }
+    })
+  const pending = status === 'AWAITING_CONFIRM' ? detail.pendingConfirmation : undefined
+  if (!pending || consumed.has(pending.confirmationId)) clearConfirmation()
+  else if (confirmInfo.value?.confirmationId !== pending.confirmationId) {
+    confirmInfo.value = {
+      confirmationId: String(pending.confirmationId || ''),
+      tool: String(pending.tool || ''),
+      title: String(pending.title || pending.tool || ''),
+      preview: (pending.preview || {}) as Record<string, unknown>,
+    }
+    confirmVisible.value = true
+  }
+}
+
+const track = (id: string, live?: TaskRun) => {
+  const request = ++historyRequest
+  const sessionVersion = getAuthSessionVersion()
+  const current = () => request === historyRequest && ownsSession(sessionVersion)
+  const release = () => {
+    if (live && currentRun === live) {
+      running.value = false
+      currentRun = undefined
+    }
+  }
+  tracking = observeTask(id, {
+    legacy: live ? (event, data) => {
+      if (isCurrentRun(live)) handleEvent(event, data)
+    } : undefined,
+    snapshot: detail => {
+      if (!current()) return
+      applySnapshot(detail)
+    },
+    offline: () => {
+      if (!current()) return
+      release()
+      viewingHistory.value = true
+      if (!pollingNotice.value) pollingNotice.value = '实时连接已断开，正在定期查询任务进度。'
+    },
+    failed: (error, permanent) => {
+      if (!current()) return
+      if (permanent) {
+        clearConfirmation()
+        snapshot.value = undefined
+        result.value = ''
+        goal.value = ''
+        planSteps.value = []
+        executed.value = []
+        needsReview.value = false
+        errorText.value = '任务不存在或已无权访问。'
+        return
+      }
+      if (pollingNotice.value || confirmInfo.value) return
+      pollingNotice.value = (error as Error).message || '任务详情加载失败，正在重试。'
+    },
+    done: () => {
+      if (!current()) return
+      release()
+      const followed = live || pollingNotice.value || snapshot.value?.task.eventVersion != null
+      pollingNotice.value = ''
+      historyRunning.value = false
+      if (followed) {
+        void refreshRecent()
+        void refreshStats()
+      }
+    },
+  })
+}
+
+const openHistory = (id: string, refresh = false) => {
   if (running.value) return
+  if (refresh && tracking && id === taskId.value) {
+    void tracking.refresh()
+    return
+  }
   stopHistoryPolling()
   if (taskId.value !== id) {
     pollingNotice.value = ''
     historyRunning.value = false
+    needsReview.value = false
+    snapshot.value = undefined
     clearConfirmation()
-    if (viewingHistory.value) {
-      taskId.value = ''
-      goal.value = ''
-      result.value = ''
-      errorText.value = ''
-      executed.value = []
-      planSteps.value = []
-    }
-  }
-  const request = ++historyRequest
-  const sessionVersion = getAuthSessionVersion()
-  const isCurrent = () => request === historyRequest && ownsSession(sessionVersion) && linkedTask.value === id
-  const pollLater = (delay: number) => {
-    if (!active.value) return
-    historyTimer = setTimeout(() => {
-      if (active.value && isCurrent()) void openHistory(id, true)
-    }, delay)
-  }
-  try {
-    const detail = await getTaskApi(id)
-    if (!isCurrent()) return
-    viewingHistory.value = true
     taskId.value = id
-    goal.value = detail.task.goal
-    result.value = detail.task.resultText || ''
-    const status = taskDetailStatus(detail)
-    historyRunning.value = status === 'RUNNING'
-    needsReview.value = status === 'NEEDS_REVIEW'
-    errorText.value = detail.pendingConfirmationError || detail.task.errorText || ''
+    goal.value = ''
+    result.value = ''
+    errorText.value = ''
+    executed.value = []
     planSteps.value = []
-    planAt.value = undefined
-    resultAt.value = undefined
-    executed.value = detail.steps
-      .filter((step) => step.kind === 'tool' || step.kind === 'summary')
-      .map((step, index) => {
-        const parsed = parseStepObservation(step.observationJson)
-        return {
-          seq: step.seq ?? index + 1,
-          tool: step.toolName || '',
-          title: step.toolName || step.kind,
-          status: step.status,
-          observation: parsed.observation,
-          at: parsed.at,
-        }
-      })
-    const pending = status === 'AWAITING_CONFIRM' ? detail.pendingConfirmation : undefined
-    if (!pending) clearConfirmation()
-    else if (confirmInfo.value?.confirmationId !== pending.confirmationId) {
-      confirmInfo.value = {
-        confirmationId: String(pending.confirmationId || ''),
-        tool: String(pending.tool || ''),
-        title: String(pending.title || pending.tool || ''),
-        preview: (pending.preview || {}) as Record<string, unknown>,
-      }
-      confirmVisible.value = true
-    }
-    if (status === 'RUNNING' || status === 'AWAITING_CONFIRM') {
-      pollLater(1500)
-    } else if (pollingNotice.value) {
-      pollingNotice.value = ''
-      void refreshRecent()
-      void refreshStats()
-    }
-  } catch (caught) {
-    if (!isCurrent()) return
-    if (refresh) {
-      pollLater(3000)
-    } else {
-      errorText.value = (caught as Error).message || '任务详情加载失败'
-      message.error(errorText.value)
-    }
   }
+  viewingHistory.value = true
+  track(id)
 }
 
 let displayedTicket = diagnosisTicketId.value
@@ -399,6 +456,7 @@ watch([diagnosisTicketId, linkedTask, () => route.path], ([ticket, id, path], pr
   if (path !== AGENT_CONSOLE) return
   if (ticket !== displayedTicket) {
     displayedTicket = ticket
+    snapshot.value = undefined
     ticketVersion++
     historyRequest++
     stopHistoryPolling()
@@ -423,6 +481,13 @@ watch([diagnosisTicketId, linkedTask, () => route.path], ([ticket, id, path], pr
       return
     }
   }
+  if (!id && previous?.[1] && taskId.value === previous[1] && !running.value) {
+    historyRequest++
+    stopHistoryPolling()
+    clearConfirmation()
+    historyRunning.value = false
+    pollingNotice.value = ''
+  }
   if (!id || id === taskId.value) return
   if (running.value) {
     if (!currentRun?.id) return
@@ -436,6 +501,7 @@ watch([diagnosisTicketId, linkedTask, () => route.path], ([ticket, id, path], pr
 const startNew = () => {
   if (running.value || confirmSubmitting.value) return
   historyRequest++
+  snapshot.value = undefined
   stopHistoryPolling()
   void rememberTask()
   clearConfirmation()
@@ -463,7 +529,7 @@ onActivated(() => {
 })
 onDeactivated(() => {
   active.value = false
-  stopHistoryPolling()
+  if (!running.value) stopHistoryPolling()
 })
 onBeforeUnmount(() => {
   mounted = false
@@ -525,6 +591,7 @@ onBeforeUnmount(() => {
         />
         <a-alert v-else-if="errorText" type="error" show-icon :message="errorText" class="console-block" />
 
+        <TaskRecovery v-if="snapshot" :detail="snapshot" />
         <a-card v-if="stats" class="console-card" :bordered="false" title="任务统计">
           <div class="stat-cards">
             <div class="stat-card">
@@ -538,6 +605,18 @@ onBeforeUnmount(() => {
             <div class="stat-card">
               <div class="stat-value">{{ confirmRate }}</div>
               <div class="stat-label">写操作确认率</div>
+            </div>
+            <div v-if="stats.recoveryCount != null" class="stat-card">
+              <div class="stat-value">{{ stats.recoveryCount }}</div>
+              <div class="stat-label">累计恢复</div>
+            </div>
+            <div v-if="stats.retryCount != null" class="stat-card">
+              <div class="stat-value">{{ stats.retryCount }}</div>
+              <div class="stat-label">累计重试</div>
+            </div>
+            <div v-if="stats.waitingRetry != null" class="stat-card">
+              <div class="stat-value">{{ stats.waitingRetry }}</div>
+              <div class="stat-label">等待重试</div>
             </div>
           </div>
         </a-card>
@@ -602,7 +681,7 @@ onBeforeUnmount(() => {
 .suggestions button{padding:6px 12px;border:1px solid var(--nova-border);border-radius:999px;background:var(--nova-surface-elevated);color:var(--nova-text);font-size:12px;cursor:pointer;transition:border-color .2s}
 .suggestions button:hover:not(:disabled){border-color:var(--nova-primary)}
 .suggestions button:disabled{opacity:.5;cursor:not-allowed}
-.actions{display:flex;gap:10px;margin-top:12px}
+.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
 .stat-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .stat-card{padding:10px 14px;border:1px solid var(--nova-border);border-radius:10px;background:var(--nova-surface)}
 .stat-value{font-size:20px;font-weight:600;color:var(--nova-text)}

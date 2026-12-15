@@ -29,6 +29,10 @@ public class RuntimeStore {
     return leases;
   }
 
+  void record(String id, String type, String stepId) {
+    TaskJournal.append(db, id, type, stepId, null);
+  }
+
   // Creation and an accepted decision publish a cursor and its owner atomically.
   ExecutionLease begin(RunningSnapshot snapshot, Runnable insert) {
     return tx.execute(ignored -> {
@@ -36,6 +40,9 @@ public class RuntimeStore {
       save(snapshot);
       var lease = leases.claim(snapshot.taskId());
       if (lease == null) throw new ExecutionLease.Lost();
+      String event = snapshot.approvedId() != null ? "APPROVED"
+          : snapshot.denied() != null ? "REJECTED" : "QUEUED";
+      record(snapshot.taskId(), event, snapshot.approvedId());
       return lease;
     });
   }
