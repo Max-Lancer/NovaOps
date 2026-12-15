@@ -1,9 +1,11 @@
 import { defineComponent } from 'vue'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentTasks from './tasks.vue'
 import type * as agentTaskApi from '@/api/agentTask'
+
+enableAutoUnmount(afterEach)
 
 type EventHandler = (event: string, data: Record<string, unknown>) => void
 
@@ -139,6 +141,33 @@ describe('AgentTasks', () => {
     wrapper.unmount()
   })
 
+  it('filters queued retries and ignores a late response for the previous selection', async () => {
+    const { listTasksApi, getTaskApi, streamTaskEvents } = await api()
+    const retry = { ...doneTask, status: 'RUNNING', phase: 'WAITING_RETRY', retryCount: 2, retryReason: 'MODEL',
+      retryAt: '2026-12-15T04:00:00', eventVersion: 4, resultText: null }
+    vi.mocked(listTasksApi).mockResolvedValueOnce([failedTask, retry])
+    let finish!: (value: agentTaskApi.AgentTaskDetail) => void
+    vi.mocked(getTaskApi).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ task: retry, steps: [], timeline: [
+        { version: 4, type: 'RETRY', reason: 'MODEL', createdAt: '2026-12-15T03:59:50' },
+      ] })
+    vi.mocked(streamTaskEvents).mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = await mountTasks()
+    try {
+      await wrapper.findAll('.task-item')[0]!.trigger('click')
+      await wrapper.findAll('.filter-chips button').find(b => b.text() === '等待重试')!.trigger('click')
+      expect(wrapper.findAll('.task-item')).toHaveLength(1)
+      await wrapper.get('.task-item').trigger('click')
+      await flushPromises()
+      finish({ task: failedTask, steps: [] })
+      await flushPromises()
+      expect(wrapper.get('.recovery').text()).toContain('重试 2 次')
+      expect(wrapper.get('.recovery').text()).toContain('模型服务繁忙')
+      expect(wrapper.get('.recovery').text()).toContain('04:00:00')
+      expect(wrapper.get('.recovery').text()).toContain('安排重试')
+    } finally { wrapper.unmount() }
+  })
+
   it('shows step timeline and audit details of a selected task', async () => {
     const { getTaskApi, getTaskAuditsApi, getTaskEvidenceApi } = await api()
     vi.mocked(getTaskApi).mockResolvedValue({
@@ -227,5 +256,169 @@ describe('AgentTasks', () => {
     expect(streamTaskEvents).toHaveBeenCalledWith('task-new', expect.any(Function), expect.anything())
     expect(wrapper.text()).toContain('检索工单')
     expect(wrapper.text()).toContain('重跑完成')
+  })
+
+  it('shows a rerun that starts waiting for confirmation without another list refresh', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { listTasksApi, getTaskApi, createTaskApi, streamTaskEvents } = await api()
+    vi.mocked(listTasksApi).mockResolvedValueOnce([failedTask])
+    vi.mocked(createTaskApi).mockResolvedValue({ taskId: 'task-new' })
+    vi.mocked(getTaskApi).mockResolvedValue({
+      task: {
+        id: 'task-new', goal: failedTask.goal, status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '', eventVersion: 2,
+      },
+      steps: [],
+      pendingConfirmation: { confirmationId: 'confirm-new', tool: 'ticket.comment', title: '新确认', preview: {} },
+    })
+    vi.mocked(streamTaskEvents).mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = await mountTasks()
+    try {
+      await wrapper.get('.task-rerun button').trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(listTasksApi).toHaveBeenCalledTimes(1)
+      expect(wrapper.findAll('.task-item')).toHaveLength(2)
+      expect(wrapper.text()).toContain('等待确认')
+      await wrapper.findAll('.filter-chips button').find(button => button.text() === 'AWAITING_CONFIRM')!.trigger('click')
+      expect(wrapper.findAll('.task-item')).toHaveLength(1)
+      expect(wrapper.get('.confirm-link').attributes('href')).toContain('taskId=task-new')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('resumes the selected task after a failed rerun', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const running = {
+      id: 'task-a', goal: '运行中的任务', status: 'RUNNING', resultText: null, errorText: null,
+      createdAt: '2026-09-03T10:00:00', updatedAt: '2026-09-03T10:00:00', eventVersion: 1,
+    }
+    const { listTasksApi, getTaskApi, createTaskApi, streamTaskEvents } = await api()
+    vi.mocked(listTasksApi).mockResolvedValueOnce([running, failedTask])
+    vi.mocked(getTaskApi)
+      .mockResolvedValueOnce({ task: running, steps: [] })
+      .mockResolvedValueOnce({
+        task: { ...running, status: 'DONE', resultText: '任务 A 已完成', eventVersion: 4 },
+        steps: [],
+      })
+    vi.mocked(createTaskApi).mockRejectedValueOnce(new Error('创建失败'))
+    vi.mocked(streamTaskEvents).mockReturnValue(new Promise(() => {}))
+    const wrapper = await mountTasks()
+    try {
+      await wrapper.findAll('.task-item').find(item => item.text().includes('运行中的任务'))!.trigger('click')
+      await flushPromises()
+      await wrapper.get('.task-rerun button').trigger('click')
+      await flushPromises()
+      await wrapper.findAll('.task-item').find(item => item.text().includes('运行中的任务'))!.trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(8100)
+      await flushPromises()
+      await vi.dynamicImportSettled()
+      expect(wrapper.text()).toContain('已完成')
+      expect(wrapper.text()).toContain('任务 A 已完成')
+      const reads = vi.mocked(getTaskApi).mock.calls.length
+      await vi.advanceTimersByTimeAsync(8100)
+      expect(getTaskApi).toHaveBeenCalledTimes(reads)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not move focus back when rerun creation fails after another task is selected', async () => {
+    const running = {
+      id: 'task-a', goal: '运行中的任务', status: 'RUNNING', resultText: null, errorText: null,
+      createdAt: '2026-09-03T10:00:00', updatedAt: '2026-09-03T10:00:00', eventVersion: 1,
+    }
+    const other = { ...doneTask, id: 'task-c', goal: '另一个任务' }
+    const { listTasksApi, getTaskApi, createTaskApi, streamTaskEvents } = await api()
+    vi.mocked(listTasksApi).mockResolvedValueOnce([running, failedTask, other])
+    vi.mocked(getTaskApi).mockImplementation(async (id: string) => ({
+      task: id === 'task-c' ? other : running,
+      steps: [],
+    }))
+    vi.mocked(streamTaskEvents).mockReturnValue(new Promise(() => {}))
+    let rejectCreate: (error: Error) => void = () => {}
+    vi.mocked(createTaskApi).mockReturnValueOnce(new Promise((_resolve, reject) => { rejectCreate = reject }))
+    const wrapper = await mountTasks()
+    try {
+      await wrapper.findAll('.task-item').find(item => item.text().includes('运行中的任务'))!.trigger('click')
+      await flushPromises()
+      await wrapper.get('.task-rerun button').trigger('click')
+      await wrapper.findAll('.task-item').find(item => item.text().includes('另一个任务'))!.trigger('click')
+      await flushPromises()
+      const subscriptions = vi.mocked(streamTaskEvents).mock.calls.length
+      rejectCreate(new Error('创建失败'))
+      await flushPromises()
+      expect(wrapper.get('.task-item.selected').text()).toContain('另一个任务')
+      expect(streamTaskEvents).toHaveBeenCalledTimes(subscriptions)
+      expect(wrapper.get('.task-item.selected').text()).not.toContain('运行中的任务')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('accepts a same-version phase change for an unselected row after the retry deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { listTasksApi } = await api()
+    const waiting = {
+      ...doneTask, status: 'RUNNING', phase: 'WAITING_RETRY', eventVersion: 5,
+    }
+    vi.mocked(listTasksApi)
+      .mockResolvedValueOnce([waiting])
+      .mockResolvedValueOnce([{ ...waiting, phase: 'QUEUED' }])
+    const wrapper = await mountTasks()
+    try {
+      expect(wrapper.get('.task-item').text()).toContain('等待重试')
+      await vi.advanceTimersByTimeAsync(10100)
+      await flushPromises()
+      expect(listTasksApi).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.task-item').text()).toContain('等待执行')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps polling a rerun after the selection moves to another task', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { listTasksApi, createTaskApi, getTaskApi, streamTaskEvents } = await api()
+    const active = {
+      ...doneTask, id: 'new', goal: 'rerun22', status: 'RUNNING', eventVersion: 2, resultText: null,
+    }
+    const waiting = { ...active, status: 'AWAITING_CONFIRM', eventVersion: 3 }
+    vi.mocked(listTasksApi)
+      .mockResolvedValueOnce([failedTask, doneTask])
+      .mockResolvedValue([waiting, failedTask, doneTask])
+    vi.mocked(getTaskApi).mockImplementation(async (id: string) => ({
+      task: id === 'new' ? active : { ...doneTask, eventVersion: 7 },
+      steps: [],
+    }))
+    vi.mocked(streamTaskEvents).mockReturnValueOnce(new Promise(() => {}))
+    vi.mocked(createTaskApi).mockResolvedValueOnce({ taskId: 'new' })
+    const wrapper = await mountTasks()
+    try {
+      await wrapper.get('.task-rerun button').trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1510)
+      await flushPromises()
+      expect(wrapper.findAll('.task-item')).toHaveLength(3)
+      await wrapper.findAll('.task-item').find(item => item.text().includes(doneTask.goal))!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.task-item.selected').text()).toContain(doneTask.goal)
+      const detailReads = vi.mocked(getTaskApi).mock.calls.map(args => args[0])
+      await vi.advanceTimersByTimeAsync(21000)
+      await flushPromises()
+      expect(listTasksApi.mock.calls.length).toBeGreaterThan(1)
+      expect(detailReads).toContain('new')
+      expect(wrapper.get('.task-item.selected').text()).toContain(doneTask.goal)
+      expect(wrapper.findAll('.task-item').find(item => item.text().includes('rerun22'))!.text())
+        .toContain('AWAITING_CONFIRM')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 })

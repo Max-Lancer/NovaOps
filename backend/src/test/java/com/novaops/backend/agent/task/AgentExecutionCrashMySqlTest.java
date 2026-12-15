@@ -39,15 +39,15 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.condition.EnabledIf;
+import com.novaops.backend.IsolatedMySql;
 import org.junit.jupiter.api.io.TempDir;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.core.io.ClassPathResource;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 /** Only run on an isolated, initialized MySQL schema. No model or external service is required. */
-@EnabledIfEnvironmentVariable(named = "NOVAOPS_AGENT_TEST_MYSQL_URL", matches = "jdbc:mysql:.+")
+@EnabledIf("com.novaops.backend.IsolatedMySql#agentEnabled")
 class AgentExecutionCrashMySqlTest {
   private static final CurrentSession OWNER = new CurrentSession("u-staff", "staff", "原处理人");
   private static final int CRASH_AFTER_COMMIT = 86;
@@ -129,10 +129,12 @@ class AgentExecutionCrashMySqlTest {
 
   private void verifyCrashRecovery(RecoveryDatabase db, String ticketId, Path temp) throws Exception {
     var output = temp.resolve("child.log");
-    var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+    var builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
         "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
         AgentExecutionCrashMySqlTest.class.getName(), ticketId)
-        .redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        .redirectErrorStream(true).redirectOutput(output.toFile());
+    IsolatedMySql.configureChild(builder);
+    var process = builder.start();
     try {
       assertTrue(process.waitFor(60, TimeUnit.SECONDS), "写工具子进程未按时退出");
       assertThat(process.exitValue()).as("子进程输出 %s", Files.readString(output)).isEqualTo(CRASH_AFTER_COMMIT);
@@ -205,8 +207,7 @@ class AgentExecutionCrashMySqlTest {
   }
 
   private static RecoveryDatabase database() {
-    return new RecoveryDatabase(new DriverManagerDataSource(System.getenv("NOVAOPS_AGENT_TEST_MYSQL_URL"),
-        System.getenv("NOVAOPS_AGENT_TEST_MYSQL_USER"), System.getenv("NOVAOPS_AGENT_TEST_MYSQL_PASSWORD")), false);
+    return new RecoveryDatabase(IsolatedMySql.agent(), false);
   }
 
   private static AgentTaskService service(RecoveryDatabase db, String ticketId, Executor worker,

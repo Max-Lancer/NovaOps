@@ -1,23 +1,23 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   createTaskApi,
-  getTaskApi,
   getTaskAuditsApi,
   listTasksApi,
-  streamTaskEvents,
 } from '@/api/agentTask'
-import type { AgentTaskAuditDto, AgentTaskDto, AgentTaskStepDto } from '@/api/agentTask'
+import type { AgentTaskAuditDto, AgentTaskDto, AgentTaskStepDto, AgentTaskDetail } from '@/api/agentTask'
 import type { TaskStepView } from '@/components/agent/TaskTimeline.vue'
+import { observeTask } from './taskSync'
+import TaskRecovery from '@/components/agent/TaskRecovery.vue'
 import TaskTimeline from '@/components/agent/TaskTimeline.vue'
 import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
 import { parseStepObservation, stepSpanText } from '@/utils/taskStep'
-import { reviewMessage, taskDetailStatus, taskStatusColor, taskStatusLabel } from './taskStatus'
+import { reviewMessage, taskDetailStatus, taskPhase, taskStatusColor, taskStatusLabel } from './taskStatus'
 
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
 
-const STATUS_FILTERS = ['ALL', 'RUNNING', 'AWAITING_CONFIRM', 'NEEDS_REVIEW', 'DONE', 'FAILED', 'CANCELLED'] as const
+const STATUS_FILTERS = ['ALL', 'RUNNING', 'QUEUED', 'WAITING_RETRY', 'RECOVERING', 'AWAITING_CONFIRM', 'NEEDS_REVIEW', 'DONE', 'FAILED', 'CANCELLED'] as const
 
 const tasks = ref<AgentTaskDto[]>([])
 const statusFilter = ref<string>('ALL')
@@ -31,7 +31,12 @@ const rerunning = ref(false)
 const planAt = ref<number | undefined>()
 const resultAt = ref<number | undefined>()
 
-let controller: AbortController | undefined
+const snapshot = ref<AgentTaskDetail>()
+let tracking: ReturnType<typeof observeTask> | undefined
+let selection = 0
+let listRequest = 0
+let listTimer: ReturnType<typeof setTimeout> | undefined
+let paused = false
 
 //任务总耗时：实时流用 plan→result 事件差；历史回放退化为首尾步骤差
 const totalDuration = computed(() =>
@@ -41,7 +46,7 @@ const totalDuration = computed(() =>
 const filteredTasks = computed(() =>
   statusFilter.value === 'ALL'
     ? tasks.value
-    : tasks.value.filter((task) => task.status === statusFilter.value),
+    : tasks.value.filter((task) => task.status === statusFilter.value || taskPhase(task) === statusFilter.value),
 )
 
 const formatTime = (value: string | null) =>
@@ -50,6 +55,7 @@ const formatTime = (value: string | null) =>
 const toStepView = (step: AgentTaskStepDto, index: number): TaskStepView => {
   const parsed = parseStepObservation(step.observationJson)
   return {
+    id: step.id,
     seq: step.seq ?? index + 1,
     tool: step.toolName || '',
     title: step.toolName || step.kind,
@@ -59,36 +65,107 @@ const toStepView = (step: AgentTaskStepDto, index: number): TaskStepView => {
   }
 }
 
-const loadTasks = async () => {
-  try {
-    tasks.value = await listTasksApi()
-  } catch { /* 列表失败不打断主流程 */ }
-}
-
-const loadDetail = async (id: string) => {
-  const [detail, taskAudits] = await Promise.all([
-    getTaskApi(id),
-    getTaskAuditsApi(id).catch(() => [] as AgentTaskAuditDto[]),
-  ])
-  selectedId.value = id
-  const status = taskDetailStatus(detail)
-  detailTask.value = { ...detail.task, status }
-  tasks.value = tasks.value.map(task => task.id === id ? { ...task, status } : task)
-  result.value = detail.task.resultText || ''
-  errorText.value = detail.pendingConfirmationError || detail.task.errorText || ''
-  executed.value = detail.steps
-    .filter((step) => step.kind === 'tool' || step.kind === 'summary')
-    .map(toStepView)
-  audits.value = taskAudits
-}
-
-const selectTask = async (id: string) => {
-  controller?.abort()
-  try {
-    await loadDetail(id)
-  } catch (caught) {
-    message.error((caught as Error).message || '任务详情加载失败')
+const ACTIVE_LIST_STATUSES = ['CREATED', 'RUNNING', 'AWAITING_CONFIRM']
+const listHasActiveTask = () => tasks.value.some(item => ACTIVE_LIST_STATUSES.includes(item.status))
+// 已有计时器时不重置，避免每次详情返回都把 10 秒轮询往后推。
+const scheduleListRefresh = () => {
+  if (paused) return
+  if (!listHasActiveTask()) {
+    clearTimeout(listTimer)
+    listTimer = undefined
+    return
   }
+  if (!listTimer) listTimer = setTimeout(loadTasks, 10000)
+}
+const mergeListItem = (item: AgentTaskDto) => {
+  const selected = detailTask.value?.id === item.id && selectedId.value === item.id
+  const current = selected ? detailTask.value : tasks.value.find(existing => existing.id === item.id)
+  if (!current) return item
+  const currentVersion = current.eventVersion ?? 0
+  const nextVersion = item.eventVersion ?? 0
+  if (nextVersion > currentVersion) return item
+  if (nextVersion < currentVersion) return current
+  // 同版本时，未选中行仍要接过数据库时间算出的新阶段；选中详情不回退。
+  return selected ? current : item
+}
+const loadTasks = async () => {
+  clearTimeout(listTimer)
+  listTimer = undefined
+  const request = ++listRequest
+  try {
+    const items = await listTasksApi()
+    if (request !== listRequest) return
+    const listed = new Set(items.map(item => item.id))
+    tasks.value = items.map(mergeListItem)
+    if (detailTask.value && !listed.has(detailTask.value.id)) tasks.value.unshift(detailTask.value)
+  } catch { /* 列表失败不打断主流程 */ }
+  if (request === listRequest) scheduleListRefresh()
+}
+
+const track = (id: string, live = false) => {
+  const request = ++selection
+  tracking?.stop()
+  selectedId.value = id
+  let auditVersion = -1
+  tracking = observeTask(id, {
+    legacy: live ? onStreamEvent : undefined,
+    snapshot: detail => {
+      if (request !== selection) return
+      snapshot.value = detail
+      const status = taskDetailStatus(detail)
+      const task = { ...detail.task, status }
+      detailTask.value = task
+      const index = tasks.value.findIndex(item => item.id === id)
+      if (index >= 0) tasks.value.splice(index, 1, task)
+      else tasks.value.unshift(task)
+      result.value = task.resultText || ''
+      errorText.value = detail.pendingConfirmationError || task.errorText || ''
+      executed.value = detail.steps.filter(step => step.kind === 'tool' || step.kind === 'summary').map(toStepView)
+      const version = task.eventVersion ?? detail.steps.length
+      if (version !== auditVersion) {
+        auditVersion = version
+        void getTaskAuditsApi(id).then(rows => {
+          if (request === selection && auditVersion === version) audits.value = rows
+        }).catch(() => { if (request === selection && auditVersion === version) auditVersion = -1 })
+      }
+      if (status === 'AWAITING_CONFIRM') rerunning.value = false
+      scheduleListRefresh()
+    },
+    offline: () => { rerunning.value = false },
+    failed: (_error, permanent) => {
+      if (permanent) {
+        selection++
+        tracking = undefined
+        snapshot.value = undefined
+        result.value = ''
+        executed.value = []
+        audits.value = []
+        detailTask.value = null
+        selectedId.value = ''
+        tasks.value = tasks.value.filter(task => task.id !== id)
+        scheduleListRefresh()
+        message.warning('任务不存在或已无权访问。')
+      } else if (!snapshot.value?.pendingConfirmationError) {
+        errorText.value = '任务详情加载失败，正在重试。'
+      }
+    },
+    done: () => {
+      rerunning.value = false
+      if (live) void loadTasks()
+    },
+  })
+}
+
+const selectTask = (id: string) => {
+  if (selectedId.value === id && tracking) return
+  rerunning.value = false
+  snapshot.value = undefined
+  detailTask.value = tasks.value.find(item => item.id === id) || null
+  planAt.value = resultAt.value = undefined
+  result.value = errorText.value = ''
+  executed.value = []
+  audits.value = []
+  track(id)
 }
 
 const onStreamEvent = (event: string, data: Record<string, unknown>) => {
@@ -135,36 +212,57 @@ const onStreamEvent = (event: string, data: Record<string, unknown>) => {
   if (event === 'confirm_required') {
     // 重跑如果撞上写操作确认：工作台才有确认上下文，这里提示后停止流
     message.warning('重跑的任务包含写操作，请在工作台确认后继续')
-    controller?.abort()
+    rerunning.value = false
   }
 }
 
 const rerun = async (task: AgentTaskDto) => {
   if (rerunning.value || task.status !== 'FAILED') return
   rerunning.value = true
-  controller = new AbortController()
+  const previousId = selectedId.value
+  tracking?.stop()
+  tracking = undefined
+  const request = ++selection
   try {
     const { taskId: id } = await createTaskApi(task.goal)
+    if (request !== selection) return
+    snapshot.value = undefined
+    planAt.value = resultAt.value = undefined
     result.value = ''
     errorText.value = ''
     executed.value = []
     audits.value = []
-    detailTask.value = { ...task, id, status: 'RUNNING' }
-    selectedId.value = id
-    await streamTaskEvents(id, onStreamEvent, controller.signal)
+    detailTask.value = { id, goal: task.goal, status: 'RUNNING', createdAt: '', updatedAt: '' }
+    track(id, true)
   } catch (caught) {
+    if (request !== selection) return
+    rerunning.value = false
+    if (selectedId.value === previousId && previousId) track(previousId)
     if ((caught as Error).name !== 'AbortError') {
       errorText.value = (caught as Error).message || '任务执行失败'
       message.error(errorText.value)
     }
-  } finally {
-    rerunning.value = false
-    loadTasks()
   }
 }
 
 onMounted(loadTasks)
-onBeforeUnmount(() => controller?.abort())
+const pause = () => {
+  paused = true
+  selection++
+  listRequest++
+  clearTimeout(listTimer)
+  tracking?.stop()
+  tracking = undefined
+  rerunning.value = false
+}
+onActivated(() => {
+  if (!paused) return
+  paused = false
+  void loadTasks()
+  if (selectedId.value) track(selectedId.value)
+})
+onDeactivated(pause)
+onBeforeUnmount(pause)
 </script>
 
 <template>
@@ -193,7 +291,7 @@ onBeforeUnmount(() => controller?.abort())
               >
                 <div class="task-goal">{{ item.goal }}</div>
                 <div class="task-meta">
-                  <a-tag :color="taskStatusColor(item.status)">{{ taskStatusLabel(item.status) }}</a-tag>
+                  <a-tag :color="taskStatusColor(taskPhase(item))">{{ taskStatusLabel(taskPhase(item)) }}</a-tag>
                   <span class="task-time">{{ formatTime(item.createdAt) }}</span>
                 </div>
                 <div v-if="item.status === 'FAILED'" class="task-rerun">
@@ -208,6 +306,12 @@ onBeforeUnmount(() => controller?.abort())
       <div class="tasks-main">
         <a-empty v-if="!detailTask" description="从左侧选择一个任务查看详情" />
         <template v-else>
+          <TaskRecovery v-if="snapshot" :detail="snapshot" />
+          <a
+            v-if="detailTask.status === 'AWAITING_CONFIRM'"
+            class="confirm-link"
+            :href="'/agent/console?taskId=' + encodeURIComponent(detailTask.id)"
+          >前往工作台确认</a>
           <a-alert
             v-if="detailTask.status === 'NEEDS_REVIEW'"
             type="warning"

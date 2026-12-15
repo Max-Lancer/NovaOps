@@ -3,15 +3,19 @@ package com.novaops.backend.common.exception;
 import com.novaops.backend.common.api.ApiResponse;
 import com.novaops.backend.common.web.RequestAttributes;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.ConstraintViolationException;
+import java.io.IOException;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 @RestControllerAdvice
@@ -58,6 +62,20 @@ public class GlobalExceptionHandler {
       MaxUploadSizeExceededException exception, HttpServletRequest request) {
     request.setAttribute(RequestAttributes.EXCEPTION_TYPE, exception.getClass().getSimpleName());
     return ResponseEntity.ok(ApiResponse.failure(400, "上传文件超过允许的大小上限"));
+  }
+
+  // Tomcat may dispatch a raw IOException or Spring's wrapper after an SSE disconnect.
+  @ExceptionHandler(IOException.class)
+  public ResponseEntity<ApiResponse<Object>> handleIoException(
+      IOException exception, HttpServletRequest request, HttpServletResponse response) {
+    String type = response.getContentType();
+    if (exception instanceof AsyncRequestNotUsableException
+        || (type != null && type.startsWith(MediaType.TEXT_EVENT_STREAM_VALUE))) {
+      request.setAttribute(RequestAttributes.EXCEPTION_TYPE, exception.getClass().getSimpleName());
+      log.debug("Async response closed for {}", request.getRequestURI(), exception);
+      return null;
+    }
+    return handleException(exception, request);
   }
 
   @ExceptionHandler(Exception.class)
