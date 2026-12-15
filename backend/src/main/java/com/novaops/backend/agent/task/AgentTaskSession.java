@@ -2,6 +2,7 @@ package com.novaops.backend.agent.task;
 
 import com.novaops.backend.agent.engine.model.EngineEvent;
 import com.novaops.backend.agent.engine.model.EngineState;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Future;
@@ -102,6 +103,9 @@ public class AgentTaskSession {
       if (terminal && isTerminalEvent(event)) {
         emitter.complete();
       }
+    } catch (IOException disconnected) {
+      // The servlet container dispatches the I/O failure. Do not complete it a second time.
+      emitters.remove(emitter);
     } catch (Exception ex) {
       emitters.remove(emitter);
       emitter.completeWithError(ex);
