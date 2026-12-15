@@ -35,6 +35,12 @@ public interface AgentTaskMapper {
 
   List<String> findStaleTaskIds(@Param("cutoff") java.time.LocalDateTime cutoff);
 
+  record TimelineItem(long version, String type, String stepId, String reason, String createdAt) {}
+
+  List<TimelineItem> timeline(@Param("taskId") String taskId, @Param("userId") String userId);
+
+  java.util.Map<String, Object> recoveryStats(@Param("userId") String userId);
+
   /** 任务统计：按状态分组计数。 */
   List<java.util.Map<String, Object>> countTasksByStatus(@Param("userId") String userId);
 

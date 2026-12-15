@@ -148,18 +148,18 @@ public class AgentTaskService {
       sessions.remove(state.taskId(), agentSession);
       throw ex;
     }
-    submit(session, state, agentSession);
+    submit(session, state, agentSession, false);
     return Map.of("taskId", state.taskId());
   }
 
   /** 启动/续跑引擎：先落库，再标记终态和广播。 */
-  private boolean submit(CurrentSession owner, EngineState state, AgentTaskSession live) {
+  private boolean submit(CurrentSession owner, EngineState state, AgentTaskSession live, boolean recovery) {
     ExecutionLease lease = state.ctx().lease();
     FutureTask<Void> future = new FutureTask<>(() -> {
       try {
         if (live.isTerminal()) return;
         // Time spent queued can exceed a lease. Never run an expired dispatch.
-        runtime.fenced(lease, () -> {});
+        runtime.fenced(lease, () -> runtime.record(state.taskId(), recovery ? "RECOVERING" : "RUNNING", null));
         var result = engine.run(state, progressListener(owner, state, live));
         if (result != null && result.phase() == EngineResult.Phase.FAILED) detach(live, state);
       } catch (ExecutionLease.Lost lost) {
@@ -345,7 +345,7 @@ public class AgentTaskService {
       if (lease != null) {
         state.bindLease(lease);
         agentSession.resume(state);
-        submit(session, state, agentSession);
+        submit(session, state, agentSession, false);
       }
     }
     return receipt;
@@ -399,6 +399,8 @@ public class AgentTaskService {
     }
   }
 
+  @org.springframework.transaction.annotation.Transactional(readOnly = true,
+      isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
   public Map<String, Object> detail(CurrentSession session, String taskId) {
     AgentTaskRecord task = taskMapper.findTask(taskId, session.getUserId());
     if (task == null) {
@@ -411,6 +413,7 @@ public class AgentTaskService {
     Map<String, Object> view = new LinkedHashMap<>();
     view.put("task", task);
     view.put("steps", steps);
+    view.put("timeline", taskMapper.timeline(taskId, session.getUserId()));
     if ("AWAITING_CONFIRM".equals(task.getStatus())) {
       try {
         var snapshot = confirmations.pending(taskId, session.getUserId());
@@ -494,6 +497,10 @@ public class AgentTaskService {
         : (long) toNumber(valueIgnoreCase(writeStats, "confirmedOperations"));
 
     Map<String, Object> stats = new LinkedHashMap<>();
+    var recovery = taskMapper.recoveryStats(userId);
+    for (String key : List.of("recoveryCount", "retryCount", "waitingRetry")) {
+      stats.put(key, recovery == null ? 0L : toNumber(valueIgnoreCase(recovery, key)));
+    }
     stats.put("total", total);
     stats.put("byStatus", byStatus);
     stats.put("successRate", total == 0 ? 0.0 : Math.round(done * 100.0 / total) / 100.0);
@@ -552,7 +559,7 @@ public class AgentTaskService {
         evictOldSessions();
         var previous = sessions.put(id, live);
         if (previous != null) previous.disconnect();
-        if (!submit(owner, state, live)) break;
+        if (!submit(owner, state, live, true)) break;
         resumed++;
       } catch (ExecutionLease.Lost lost) {
         // Cancelled, expired or already taken over.
@@ -567,7 +574,10 @@ public class AgentTaskService {
         String message = ex instanceof UncertainWriteException ? ex.getMessage()
             : "任务恢复时用户或业务条件发生变化，请人工核对";
         try {
-          runtime.finish(lease, () -> taskMapper.finishTask(id, "NEEDS_REVIEW", null, message));
+          runtime.finish(lease, () -> {
+            taskMapper.finishTask(id, "NEEDS_REVIEW", null, message);
+            runtime.record(id, "NEEDS_REVIEW", null);
+          });
         } catch (ExecutionLease.Lost lost) {
           // Never overwrite the new owner's status.
         }
@@ -642,20 +652,30 @@ public class AgentTaskService {
     String taskId = state.taskId();
     try {
       switch (event.type()) {
-        case "plan" -> taskMapper.updatePlanJson(taskId, toJson(event.payload().get("steps")));
-        case "step" -> taskMapper.insertStep(stepRecord(taskId, event, "tool", String.valueOf(event.payload().get("status"))));
+        case "plan" -> {
+          taskMapper.updatePlanJson(taskId, toJson(event.payload().get("steps")));
+          runtime.record(taskId, "PLAN", null);
+        }
+        case "step" -> {
+          var step = stepRecord(taskId, event, "tool", String.valueOf(event.payload().get("status")));
+          taskMapper.insertStep(step);
+          runtime.record(taskId, "STEP", step.getId());
+        }
         case "result" -> {
           String reportStatus = Boolean.FALSE.equals(event.payload().get("validationPassed"))
               ? "FAILED" : "DONE";
           var summary = stepRecord(taskId, event, "summary", reportStatus);
           summary.setSeq(state.executedCount() + 1);
           taskMapper.insertStep(summary);
+          runtime.record(taskId, "DONE", summary.getId());
           taskMapper.finishTask(taskId, "DONE",
               String.valueOf(event.payload().get("summary")), null);
         }
-        case "error" -> taskMapper.finishTask(
-            taskId, "NEEDS_REVIEW".equals(event.payload().get("status")) ? "NEEDS_REVIEW" : "FAILED",
-            null, String.valueOf(event.payload().get("message")));
+        case "error" -> {
+          String status = "NEEDS_REVIEW".equals(event.payload().get("status")) ? "NEEDS_REVIEW" : "FAILED";
+          taskMapper.finishTask(taskId, status, null, String.valueOf(event.payload().get("message")));
+          runtime.record(taskId, status, null);
+        }
         case "audit" -> auditMapper.insertAudit(auditRecord(owner, taskId, event));
         default -> {
           // 引擎后续若新增事件类型，未落库也不影响流式
