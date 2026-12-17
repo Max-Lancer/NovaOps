@@ -362,7 +362,7 @@ onBeforeUnmount(pause)
 .agent-tasks{height:100%;min-height:0;overflow:auto;padding:16px clamp(14px,3vw,40px);background:var(--nova-surface)}
 .tasks-grid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:14px;align-items:start}
 @media(max-width:1100px){.tasks-grid{grid-template-columns:minmax(0,1fr)}}
-.tasks-card{border:1px solid var(--nova-border);border-radius:12px;box-shadow:0 6px 18px rgba(15,23,42,.04)}
+.tasks-card{border:1px solid var(--nova-border);border-radius:var(--nova-radius-lg);box-shadow:var(--nova-shadow-sm)}
 .tasks-block{border-radius:10px}
 .tasks-side,.tasks-main{display:grid;gap:14px;min-width:0}
 .report-meta{margin-bottom:8px;font-size:12px;color:var(--nova-text-secondary)}

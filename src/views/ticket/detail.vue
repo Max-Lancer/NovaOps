@@ -567,7 +567,7 @@ onMounted(() => {
 }
 
 .timeline-time {
-  color: #64748b;
+  color: var(--nova-text-secondary);
   font-size: 12px;
 }
 

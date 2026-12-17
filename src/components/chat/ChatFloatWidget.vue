@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import dayjs from 'dayjs'
@@ -12,12 +12,26 @@ import {
   MessageOutlined,
   PlusOutlined,
 } from '@ant-design/icons-vue'
+import { prefetchChatUi, withChatUiStyles } from '@/utils/chatUi'
 import { useChatStore } from '@/store/chat'
 import { usePermissionStore } from '@/store/permission'
 import { AGENT_CHAT, AGENT_WORKSPACE } from '@/router/agentRoutes'
 import { useChatFloatPosition } from './useChatFloatPosition'
 
-const ChatCore = defineAsyncComponent(() => import('@/components/agent/ChatCore.vue'))
+const ChatCore = shallowRef<Component>()
+const loadingChat = ref(false)
+const loadChat = async () => {
+  if (ChatCore.value || loadingChat.value) return
+  loadingChat.value = true
+  try {
+    const module = await withChatUiStyles(() => import('@/components/agent/ChatCore.vue'))
+    ChatCore.value = module.default
+  } catch {
+    // 保持面板可用，允许用户重新加载。
+  } finally {
+    loadingChat.value = false
+  }
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -59,6 +73,7 @@ const toggleWidget = () => {
     hideWidget()
     return
   }
+  void loadChat()
   opened.value = true
   visible.value = true
   void loadHistory()
@@ -180,7 +195,11 @@ watch(
 
         <!-- 浮窗主体：对话区域 + 抽屉式历史记录 -->
         <main class="widget-body">
-          <ChatCore />
+          <ChatCore v-if="ChatCore" />
+          <div v-else class="chat-load-state" role="status">
+            <span v-if="loadingChat">正在加载问答…</span>
+            <button v-else type="button" @click="loadChat">问答加载失败，点击重试</button>
+          </div>
 
           <!-- 抽屉式历史会话面板 -->
           <Transition name="drawer-slide">
@@ -253,6 +272,8 @@ watch(
       :aria-controls="opened ? 'novaops-ai-float-panel' : undefined"
       aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+Home"
       title="拖动调整位置，贴近左右边缘可收起"
+      @pointerenter="prefetchChatUi"
+      @focus="prefetchChatUi"
       @pointerdown="start"
       @pointermove="move"
       @pointerup="finishPointer"
@@ -274,7 +295,7 @@ watch(
 <style scoped>
 .chat-float-container {
   position: fixed;
-  z-index: 1050;
+  z-index: var(--nova-z-float);
   display: flex;
   justify-content: center;
   pointer-events: none;
@@ -399,8 +420,7 @@ watch(
   border-radius: 16px;
   border: 1px solid var(--nova-border);
   background: var(--nova-surface);
-  box-shadow: 0 16px 44px rgba(15, 23, 42, 0.18),
-              0 0 1px rgba(15, 23, 42, 0.12);
+  box-shadow: var(--nova-shadow-lg), 0 0 1px var(--nova-border);
   overflow: hidden;
   backdrop-filter: blur(16px);
 }
@@ -477,8 +497,8 @@ watch(
 }
 
 .action-btn.close-btn:hover {
-  background: rgba(239, 68, 68, 0.12);
-  color: #ef4444;
+  background: color-mix(in srgb, var(--nova-danger) 12%, transparent);
+  color: var(--nova-danger);
 }
 
 /* 浮窗主体 */
@@ -487,6 +507,20 @@ watch(
   min-height: 0;
   height: 100%;
   overflow: hidden;
+}
+
+.chat-load-state {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  color: var(--nova-text-secondary);
+}
+
+.chat-load-state button {
+  border: none;
+  background: transparent;
+  color: var(--nova-primary);
+  cursor: pointer;
 }
 
 .widget-body :deep(.bubble-list) {

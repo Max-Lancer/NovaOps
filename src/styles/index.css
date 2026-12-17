@@ -1,26 +1,78 @@
+/* 全局主题变量，暗色模式在下方覆盖。 */
 :root {
   font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  color: #111827;
-  background: #f3f5f8;
+  color: var(--nova-text);
+  background: var(--nova-bg);
   line-height: 1.5;
+
+  /* 品牌色：--nova-primary 由 theme store 在运行时覆盖，其余为派生色 */
   --nova-primary: #1677ff;
+  --nova-primary-soft: color-mix(in srgb, var(--nova-primary) 12%, transparent);
+  --nova-on-primary: #ffffff;
+
+  /* 中性色 */
   --nova-bg: #f3f5f8;
   --nova-surface: #ffffff;
   --nova-surface-elevated: #ffffff;
+  --nova-fill: #f0f2f5;
   --nova-text: #172033;
   --nova-text-secondary: #667085;
   --nova-border: #e6eaf0;
-  --nova-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+
+  /* 语义色 */
+  --nova-success: #22c55e;
+  --nova-warning: #f59e0b;
+  --nova-danger: #ef4444;
+  --nova-violet: #8b5cf6;
+
+  /* 间距 */
+  --nova-space-1: 4px;
+  --nova-space-2: 8px;
+  --nova-space-3: 12px;
+  --nova-space-4: 16px;
+  --nova-space-5: 20px;
+  --nova-space-6: 24px;
+  --nova-space-8: 32px;
+
+  /* 圆角 */
+  --nova-radius-sm: 6px;
+  --nova-radius-md: 8px;
+  --nova-radius-lg: 12px;
+  --nova-radius-xl: 16px;
+  --nova-radius-pill: 999px;
+
+  /* 阴影：暗色下需要更深才有层次 */
+  --nova-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --nova-shadow-sm: 0 6px 18px rgba(15, 23, 42, 0.04);
+  --nova-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.05);
+  --nova-shadow-lg: 0 16px 44px rgba(15, 23, 42, 0.18);
+
+  /* 字号 */
+  --nova-font-xs: 12px;
+  --nova-font-sm: 13px;
+  --nova-font-base: 14px;
+  --nova-font-md: 16px;
+  --nova-font-lg: 20px;
+  --nova-font-xl: 24px;
+
+  /* 动效与层级 */
+  --nova-transition-fast: 150ms ease;
+  --nova-transition-base: 220ms cubic-bezier(0.4, 0, 0.2, 1);
+  --nova-z-float: 1050;
 }
 
 :root[data-theme='dark'] {
   --nova-bg: #0f141c;
   --nova-surface: #161d27;
   --nova-surface-elevated: #1d2633;
+  --nova-fill: #263041;
   --nova-text: #eef2f8;
   --nova-text-secondary: #9ca9ba;
   --nova-border: #2b3645;
-  --nova-shadow: 0 12px 36px rgba(0, 0, 0, 0.32);
+  --nova-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --nova-shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.26);
+  --nova-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.3);
+  --nova-shadow-lg: 0 16px 44px rgba(0, 0, 0, 0.46);
 }
 
 body {

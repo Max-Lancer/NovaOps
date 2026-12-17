@@ -13,6 +13,10 @@ import { useChatStore } from '@/store/chat'
 import { usePermissionStore } from '@/store/permission'
 import request from '@/utils/request'
 
+vi.mock('@/utils/chatUi', () => ({
+  withChatUiStyles: (loader: () => Promise<unknown>) => loader(),
+  prefetchChatUi: vi.fn(),
+}))
 vi.mock('@/utils/request', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
 
 vi.mock('vue-element-plus-x', async () => {

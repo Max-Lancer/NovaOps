@@ -118,6 +118,6 @@ const handleRegister = async () => {
   color: var(--nova-text-secondary);
 }
 .register-footer a {
-  color: #1677ff;
+  color: var(--nova-primary);
 }
 </style>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue'
 import { Modal, message, type TablePaginationConfig, type TableProps, type UploadProps } from 'ant-design-vue'
 import dayjs from 'dayjs'
 import { deleteKbDocumentApi, getKbDocumentChunksApi, getKbDocumentsApi, retryKbDocumentApi, updateKbDocumentTitleApi } from '@/api/kb'
@@ -13,13 +13,74 @@ const uploadPercent=ref(0),uploadPhase=ref('')
 const list=ref<KbDocumentDto[]>([]),chunks=ref<KbChunkDto[]>([]),selected=ref<KbDocumentDto>(),editingTitle=ref('')
 const page=ref(1),pageSize=ref(10),total=ref(0)
 const filters=reactive<{keyword:string;fileType?:string;status?:KbDocumentStatus}>({keyword:''})
-let pollTimer:number|undefined
-let pollFailures=0
-const stopPolling=()=>{if(pollTimer){clearInterval(pollTimer);pollTimer=undefined}pollFailures=0}
 const columns:TableProps['columns']=[{title:'文档',dataIndex:'title',key:'title'},{title:'源文件',dataIndex:'fileName',key:'fileName'},{title:'类型',dataIndex:'fileType',key:'fileType',width:90},{title:'状态',key:'status',width:130},{title:'分块',dataIndex:'chunkCount',key:'chunkCount',width:90},{title:'更新时间',key:'updatedAt',width:180},{title:'操作',key:'actions',width:250}]
 const statusMeta:Record<KbDocumentStatus,{label:string;color:string}>={PARSING:{label:'解析中',color:'processing'},VECTORIZING:{label:'向量化中',color:'processing'},READY:{label:'就绪',color:'success'},FAILED:{label:'失败',color:'error'}}
 const hasPending=computed(()=>list.value.some(item=>item.status==='PARSING'||item.status==='VECTORIZING'))
-const fetchList=async()=>{loading.value=true;try{const data=await getKbDocumentsApi({page:page.value,pageSize:pageSize.value,keyword:filters.keyword||undefined,fileType:filters.fileType,status:filters.status});list.value=data.list;total.value=data.total;pollFailures=0;if(hasPending.value&&!pollTimer)pollTimer=window.setInterval(fetchList,3000);if(!hasPending.value)stopPolling()}catch{pollFailures+=1;if(pollFailures>=3)stopPolling()}finally{loading.value=false}}
+let pollTimer: number | undefined
+let pollFailures = 0
+let active = false
+let needsRefresh = true
+let request = 0
+
+const pausePolling = () => {
+  window.clearTimeout(pollTimer)
+  // 离开页面后，旧请求不能覆盖列表或重新启动定时器。
+  request++
+  if (loading.value) needsRefresh = true
+  loading.value = false
+}
+
+const fetchList = async () => {
+  window.clearTimeout(pollTimer)
+  if (!active || document.hidden) {
+    needsRefresh = true
+    return
+  }
+  needsRefresh = false
+  const current = ++request
+  loading.value = true
+  try {
+    const data = await getKbDocumentsApi({
+      page: page.value,
+      pageSize: pageSize.value,
+      keyword: filters.keyword || undefined,
+      fileType: filters.fileType,
+      status: filters.status,
+    })
+    if (current !== request) return
+    list.value = data.list
+    total.value = data.total
+    pollFailures = 0
+  } catch {
+    if (current === request) pollFailures++
+  } finally {
+    if (current === request) {
+      loading.value = false
+      if (active && !document.hidden && hasPending.value && pollFailures < 3) {
+        pollTimer = window.setTimeout(fetchList, 3000)
+      }
+    }
+  }
+}
+
+const handleVisibility = () => {
+  if (document.hidden) pausePolling()
+  else if (needsRefresh || hasPending.value) void fetchList()
+}
+
+const activate = () => {
+  if (active) return
+  active = true
+  document.addEventListener('visibilitychange', handleVisibility)
+  handleVisibility()
+}
+
+const deactivate = () => {
+  active = false
+  document.removeEventListener('visibilitychange', handleVisibility)
+  pausePolling()
+}
+
 const uploadPhaseText:Record<UploadPhase,string>={hashing:'计算文件摘要',uploading:'上传分片',merging:'合并分片并解析'}
 const beforeUpload:UploadProps['beforeUpload']=async(file)=>{
   const ext=file.name.split('.').pop()?.toLowerCase()
@@ -38,7 +99,10 @@ const editTitle=(document:KbDocumentDto)=>{selected.value=document;editingTitle.
 const saveTitle=async()=>{if(!selected.value||!editingTitle.value.trim())return;await updateKbDocumentTitleApi(selected.value.id,editingTitle.value.trim());titleOpen.value=false;message.success('标题已更新');await fetchList()}
 const remove=(document:KbDocumentDto)=>Modal.confirm({title:'确认删除文档？',content:'系统会先清理向量，再删除元数据。此操作不可撤销。',okType:'danger',async onOk(){await deleteKbDocumentApi(document.id);message.success('文档已删除');await fetchList()}})
 const retryDocument=async(document:KbDocumentDto)=>{await retryKbDocumentApi(document.id);message.success('已重新提交解析');await fetchList()}
-onMounted(fetchList);onBeforeUnmount(stopPolling)
+onMounted(activate)
+onActivated(activate)
+onDeactivated(deactivate)
+onBeforeUnmount(deactivate)
 </script>
 
 <template>
@@ -66,7 +130,7 @@ onMounted(fetchList);onBeforeUnmount(stopPolling)
 
 <style scoped>
 .hint,.filters{margin-bottom:16px}.chunk-card{width:100%;white-space:pre-wrap;line-height:1.7}
-.upload-progress{position:relative;height:20px;margin-bottom:16px;background:#f0f0f0;border-radius:10px;overflow:hidden}
-.upload-progress-bar{height:100%;background:#1677ff;transition:width .2s}
-.upload-progress span{position:absolute;inset:0;text-align:center;font-size:12px;line-height:20px;color:#333}
+.upload-progress{position:relative;height:20px;margin-bottom:16px;background:var(--nova-fill);border-radius:var(--nova-radius-md);overflow:hidden}
+.upload-progress-bar{height:100%;background:var(--nova-primary);transition:width .2s}
+.upload-progress span{position:absolute;inset:0;text-align:center;font-size:12px;line-height:20px;color:var(--nova-text-secondary)}
 </style>

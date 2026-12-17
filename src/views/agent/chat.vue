@@ -66,7 +66,7 @@ onDeactivated(() => { historyOpen.value = false })
 </template>
 
 <style scoped>
-.agent-workspace{display:grid;grid-template-columns:280px minmax(0,1fr);height:calc(100dvh - 232px);min-height:420px;overflow:hidden;border:1px solid var(--nova-border);border-radius:14px;background:var(--nova-surface);box-shadow:0 10px 30px rgba(15,23,42,.06)}
+.agent-workspace{display:grid;grid-template-columns:280px minmax(0,1fr);height:calc(100dvh - 232px);min-height:420px;overflow:hidden;border:1px solid var(--nova-border);border-radius:var(--nova-radius-xl);background:var(--nova-surface);box-shadow:var(--nova-shadow-md)}
 .desktop-history{border-right:1px solid var(--nova-border)}
 .chat-panel{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0}
 .chat-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 20px;border-bottom:1px solid var(--nova-border);background:var(--nova-surface)}
