@@ -36,8 +36,9 @@ vi.mock('md-editor-v3', () => ({
 }))
 
 const stubs = {
+  RouterLink: true,
   'a-card': { props: ['title'], template: '<div><slot name="title" />{{ title }}<slot /></div>' },
-  'a-button': { props: ['loading'], template: '<button @click="$emit(\'click\', $event)"><slot /></button>' },
+  'a-button': { emits: ['click'], props: ['loading'], template: '<button @click="$emit(\'click\', $event)"><slot /></button>' },
   'a-tag': { template: '<span><slot /></span>' },
   'a-alert': { template: '<div class="alert-stub"><slot name="message" />{{ message }}{{ description }}</div>', props: ['message', 'description'] },
   'a-empty': { template: '<div class="empty-stub">{{ description }}</div>', props: ['description'] },
@@ -46,7 +47,7 @@ const stubs = {
     template:
       '<div><template v-for="item in dataSource || []" :key="item.id"><slot name="renderItem" :item="item" /></template><slot /></div>',
   },
-  'a-list-item': { template: '<div @click="$emit(\'click\')"><slot /></div>' },
+  'a-list-item': { emits: ['click'], template: '<div @click="$emit(\'click\')"><slot /></div>' },
   'a-collapse': { template: '<div><slot /></div>' },
   'a-collapse-panel': { props: ['header'], template: '<div class="collapse-panel-stub">{{ header }}<slot /></div>' },
   'a-timeline': { template: '<div class="timeline-stub"><slot /></div>' },
@@ -223,6 +224,15 @@ describe('AgentTasks', () => {
 
     expect(wrapper.findAll('.timeline-item-stub')).toHaveLength(2)
     expect(wrapper.text()).toContain('ticket.search')
+    await wrapper.get('.play').trigger('click')
+    expect(wrapper.get('.detail').text()).toContain('结果共 3 条')
+    await wrapper.get('[aria-label="下一步"]').trigger('click')
+    expect(wrapper.get('.detail').text()).toContain('生成任务报告')
+    await wrapper.get('[aria-label="上一步"]').trigger('click')
+    const actions = await api()
+    for (const op of [actions.createTaskApi, actions.streamTaskEvents, actions.cancelTaskApi,
+      actions.confirmTaskApi, actions.getTaskEvidenceApi]) expect(op).not.toHaveBeenCalled()
+    expect(getTaskApi).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('审计明细')
     expect(wrapper.text()).toContain('放行')
     expect(wrapper.text()).toContain('共 3 条工单')
@@ -230,6 +240,29 @@ describe('AgentTasks', () => {
     await flushPromises()
     expect(getTaskEvidenceApi).toHaveBeenCalledWith('task-done')
     expect(wrapper.text()).toContain('完整 VPN 处置手册正文')
+    expect(wrapper.get('.detail').text()).toContain('没有匹配记录')
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task: failedTask, steps: [] })
+    await wrapper.findAll('.task-item')[1]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.detail').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('完整 VPN 处置手册正文')
+    wrapper.unmount()
+  })
+
+  it('ignores a late detail response after another task is selected', async () => {
+    const { getTaskApi } = await api()
+    let resolveFirst!: (detail: agentTaskApi.AgentTaskDetail) => void
+    vi.mocked(getTaskApi)
+      .mockImplementationOnce(() => new Promise<agentTaskApi.AgentTaskDetail>(resolve => { resolveFirst = resolve }))
+      .mockResolvedValueOnce({ task: failedTask, steps: [] })
+    const wrapper = await mountTasks()
+    await wrapper.findAll('.task-item')[0]!.trigger('click')
+    await wrapper.findAll('.task-item')[1]!.trigger('click')
+    await flushPromises()
+    resolveFirst({ task: doneTask, steps: [] })
+    await flushPromises()
+    expect(wrapper.get('.task-item.selected').text()).toContain(failedTask.goal)
+    expect(wrapper.text()).not.toContain(doneTask.resultText)
   })
 
   it('reruns a failed task with the same goal and streams the new task', async () => {

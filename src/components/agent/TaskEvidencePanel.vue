@@ -14,6 +14,12 @@ watch(() => props.taskId, () => {
   loaded.value = false
 })
 
+// 只向步骤时间线提供关联字段，完整记录由本面板按需展示。
+const references = computed(() => loaded.value
+  ? records.value.map(({ id, seq, toolName, confirmed }) => ({ id, seq, toolName, confirmed }))
+  : undefined)
+defineExpose({ references })
+
 const load = async () => {
   if (!props.taskId || loading.value) return
   const requestedTaskId = props.taskId
@@ -21,10 +27,13 @@ const load = async () => {
   try {
     const result = await getTaskEvidenceApi(requestedTaskId)
     if (props.taskId === requestedTaskId) {
-      records.value = result
+      records.value = result.filter(item => item.taskId === requestedTaskId)
       loaded.value = true
     }
   } catch (caught) {
+    if (props.taskId !== requestedTaskId) return
+    records.value = []
+    loaded.value = false
     message.error((caught as Error).message || '完整证据加载失败')
   } finally {
     loading.value = false
