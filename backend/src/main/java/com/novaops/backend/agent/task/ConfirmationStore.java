@@ -55,6 +55,7 @@ public class ConfirmationStore {
           where id=? and user_id=? and status='RUNNING'
           """, snapshot.taskId(), snapshot.userId()) != 1) throw conflict();
       tasks.insertStep(step);
+      runtime.record(snapshot.taskId(), "AWAITING_CONFIRM", snapshot.stepId());
       db.update("""
           insert into agent_task_checkpoint(task_id,step_id,schema_version,state_json) values(?,?,?,?)
           """, snapshot.taskId(), snapshot.stepId(), SCHEMA, state);
@@ -155,6 +156,7 @@ public class ConfirmationStore {
       }
       runtime.leases().release(taskId);
       runtime.remove(taskId);
+      runtime.record(taskId, "CANCELLED", null);
       tasks.finishTask(taskId, "CANCELLED", null, "用户取消任务");
       return true;
     }));
@@ -183,6 +185,7 @@ public class ConfirmationStore {
           update agent_task_confirmation set status='EXPIRED',decided_at=current_timestamp(3)
           where task_id=? and status='PENDING' and expires_at<=current_timestamp(3)
           """, taskId) == 0) return false;
+      runtime.record(taskId, "EXPIRED", null);
       tasks.finishTask(taskId, "FAILED", null, "确认已过期，请重新发起");
       return true;
     }));

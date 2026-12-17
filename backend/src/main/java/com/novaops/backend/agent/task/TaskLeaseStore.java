@@ -93,6 +93,7 @@ final class TaskLeaseStore {
           "select retry_count from agent_task_lease where task_id=? for update", Integer.class, lease.taskId());
       if (count >= MAX_RETRIES) {
         exhausted.run();
+        TaskJournal.append(db, lease.taskId(), "EXHAUSTED", null, reason);
         check(lease);
         release(lease.taskId());
         return;
@@ -107,6 +108,7 @@ final class TaskLeaseStore {
           """, reason, delay, lease.taskId(), lease.workerId(), lease.epoch()) != 1) {
         throw new ExecutionLease.Lost();
       }
+      TaskJournal.append(db, lease.taskId(), "RETRY", null, reason);
     });
   }
 }

@@ -5,8 +5,42 @@
   <update id="updateTaskStatus">update agent_task set status=#{status},updated_at=now() where id=#{id}</update>
   <update id="finishTask">update agent_task set status=#{status},result_text=#{resultText},error_text=#{errorText},updated_at=now() where id=#{id} and status not in ('DONE','FAILED','CANCELLED','NEEDS_REVIEW')</update>
   <update id="updatePlanJson">update agent_task set plan_json=#{planJson},updated_at=now() where id=#{id}</update>
-  <select id="findTask" resultType="com.novaops.backend.agent.task.model.AgentTaskRecord">select * from agent_task where id=#{id} and user_id=#{userId} limit 1</select>
-  <select id="listTasks" resultType="com.novaops.backend.agent.task.model.AgentTaskRecord">select * from agent_task where user_id=#{userId} order by created_at desc limit #{limit}</select>
+  <sql id="recoveryCount">
+    (select count(*) from agent_task_event e where e.task_id=t.id and e.event_type='RECOVERING')
+  </sql>
+  <sql id="taskView">
+    select t.*, coalesce(last_event.event_version,0) as event_version,
+      coalesce(l.retry_count,0) as retry_count, l.retry_at, l.retry_reason,
+      <include refid="recoveryCount"/> as recovery_count,
+      case
+        when t.status &lt;> 'RUNNING' then t.status
+        when l.retry_at > current_timestamp(3) then 'WAITING_RETRY'
+        when l.lease_until is null or l.lease_until &lt;= current_timestamp(3)
+          or last_event.event_type in ('QUEUED','APPROVED','REJECTED','RETRY') then 'QUEUED'
+        when last_event.event_type='RECOVERING' then 'RECOVERING'
+        else 'RUNNING'
+      end as phase
+    from agent_task t left join agent_task_lease l on l.task_id=t.id
+    left join agent_task_event last_event on last_event.task_id=t.id and last_event.event_version=(
+      select max(e.event_version) from agent_task_event e where e.task_id=t.id)
+  </sql>
+  <select id="findTask" resultType="com.novaops.backend.agent.task.model.AgentTaskRecord">
+    <include refid="taskView"/> where t.id=#{id} and t.user_id=#{userId} limit 1
+  </select>
+  <select id="listTasks" resultType="com.novaops.backend.agent.task.model.AgentTaskRecord">
+    <include refid="taskView"/> where t.user_id=#{userId} order by t.created_at desc,t.id limit #{limit}
+  </select>
+  <select id="timeline" resultType="com.novaops.backend.agent.task.mapper.AgentTaskMapper$TimelineItem">
+    select e.event_version,e.event_type,e.step_id,e.retry_reason,e.created_at
+    from agent_task_event e join agent_task t on t.id=e.task_id
+    where e.task_id=#{taskId} and t.user_id=#{userId} order by e.event_version
+  </select>
+  <select id="recoveryStats" resultType="java.util.HashMap">
+    select coalesce(sum(<include refid="recoveryCount"/>),0) as "recoveryCount",
+      coalesce(sum(l.retry_count),0) as "retryCount",
+      count(case when t.status='RUNNING' and l.retry_at > current_timestamp(3) then 1 end) as "waitingRetry"
+    from agent_task t left join agent_task_lease l on l.task_id=t.id where t.user_id=#{userId}
+  </select>
   <insert id="insertStep">insert into agent_task_step(id,task_id,seq,kind,tool_name,args_json,observation_json,status,revision,created_at) values(#{id},#{taskId},#{seq},#{kind},#{toolName},#{argsJson},#{observationJson},#{status},#{revision},now())</insert>
   <insert id="insertEvidence">insert into agent_task_evidence(id,task_id,seq,tool_name,observation_json,confirmed,created_at) values(#{id},#{taskId},#{seq},#{toolName},#{observationJson},#{confirmed},now())</insert>
   <select id="listEvidence" resultType="com.novaops.backend.agent.task.model.AgentTaskEvidenceRecord">select id,task_id,seq,tool_name,observation_json,confirmed from agent_task_evidence where task_id=#{taskId} order by seq</select>

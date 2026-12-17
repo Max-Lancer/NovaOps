@@ -110,6 +110,8 @@ describe('Agent workspace', () => {
     const selectTab = async (label: string, path: string) => {
       const tab = wrapper.findAll('.workspace-tabs [role="tab"]').find((item) => item.text().includes(label))
       await tab!.trigger('click')
+      // Wait for lazy route components before asserting the selected tab.
+      await vi.dynamicImportSettled()
       await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(path))
       await flushPromises()
     }
