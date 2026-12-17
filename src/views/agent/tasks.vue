@@ -15,6 +15,7 @@ import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
 import { parseStepObservation, stepSpanText } from '@/utils/taskStep'
 import { reviewMessage, taskDetailStatus, taskPhase, taskStatusColor, taskStatusLabel } from './taskStatus'
 
+const evidencePanel = ref<InstanceType<typeof TaskEvidencePanel> | null>(null)
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
 
 const STATUS_FILTERS = ['ALL', 'RUNNING', 'QUEUED', 'WAITING_RETRY', 'RECOVERING', 'AWAITING_CONFIRM', 'NEEDS_REVIEW', 'DONE', 'FAILED', 'CANCELLED'] as const
@@ -56,6 +57,7 @@ const toStepView = (step: AgentTaskStepDto, index: number): TaskStepView => {
   const parsed = parseStepObservation(step.observationJson)
   return {
     id: step.id,
+    revision: step.revision,
     seq: step.seq ?? index + 1,
     tool: step.toolName || '',
     title: step.toolName || step.kind,
@@ -183,6 +185,7 @@ const onStreamEvent = (event: string, data: Record<string, unknown>) => {
   }
   if (event === 'step') {
     const step: TaskStepView = {
+      revision: typeof data.revision === 'number' ? data.revision : undefined,
       seq: Number(data.seq || 0),
       tool: String(data.tool || ''),
       title: String(data.title || data.tool || ''),
@@ -322,13 +325,18 @@ onBeforeUnmount(pause)
           />
           <a-alert v-else-if="errorText" type="error" show-icon :message="errorText" class="tasks-block" />
           <a-card v-if="executed.length" class="tasks-card" :bordered="false" title="执行过程">
-            <TaskTimeline :steps="executed" />
+            <TaskTimeline
+              :key="selectedId"
+              :steps="executed"
+              :can-replay="!rerunning && ['DONE', 'CANCELLED', 'FAILED', 'NEEDS_REVIEW'].includes(detailTask.status)"
+              :evidence="evidencePanel?.references"
+            />
           </a-card>
           <a-card v-if="result" class="tasks-card" :bordered="false" title="任务报告">
-            <div v-if="totalDuration" class="report-meta">总耗时 {{ totalDuration }}</div>
+            <div v-if="totalDuration" class="report-meta">{{ planAt != null && resultAt != null ? '总耗时' : '步骤跨度' }} {{ totalDuration }}</div>
             <Preview editor-id="agent-tasks-result" :model-value="result" />
           </a-card>
-          <TaskEvidencePanel :task-id="selectedId" />
+          <TaskEvidencePanel ref="evidencePanel" :key="selectedId" :task-id="selectedId" />
           <a-card v-if="audits.length" class="tasks-card" :bordered="false" title="审计明细">
             <a-collapse ghost>
               <a-collapse-panel v-for="audit in audits" :key="audit.id" :header="audit.toolName || '未知工具'">

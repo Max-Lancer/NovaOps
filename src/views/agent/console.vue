@@ -21,6 +21,7 @@ import { parseStepObservation, stepSpanText } from '@/utils/taskStep'
 import { reviewMessage, taskDetailStatus, taskPhase, taskStatusColor, taskStatusLabel } from './taskStatus'
 import { getAuthSessionVersion } from '@/utils/request/token'
 
+const evidencePanel = ref<InstanceType<typeof TaskEvidencePanel> | null>(null)
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
 const emit = defineEmits<{ pendingConfirmationChange: [pending: boolean] }>()
 const route = useRoute()
@@ -174,6 +175,7 @@ const handleEvent = (event: string, data: Record<string, unknown>) => {
   }
   if (event === 'step') {
     upsert({
+      revision: typeof data.revision === 'number' ? data.revision : undefined,
       seq: Number(data.seq || 0),
       tool: String(data.tool || ''),
       title: String(data.title || data.tool || ''),
@@ -374,6 +376,7 @@ const applySnapshot = (detail: AgentTaskDetail) => {
       const parsed = parseStepObservation(step.observationJson)
       return {
         id: step.id,
+        revision: step.revision,
         seq: step.seq ?? index + 1,
         tool: step.toolName || '',
         title: step.toolName || step.kind,
@@ -663,20 +666,25 @@ onBeforeUnmount(() => {
         </a-card>
 
         <a-card v-if="planSteps.length" class="console-card" :bordered="false" title="执行计划">
-          <a-steps direction="vertical" size="small" :current="planSteps.length">
+          <a-steps direction="vertical" size="small" :current="-1">
             <a-step v-for="step in planSteps" :key="step.seq" :title="step.title" :description="step.why" />
           </a-steps>
         </a-card>
 
         <a-card v-if="executed.length" class="console-card" :bordered="false" title="执行过程">
-          <TaskTimeline :steps="executed" />
+          <TaskTimeline
+            :key="taskId"
+            :steps="executed"
+            :can-replay="!running && !historyRunning && !pollingNotice && !confirmInfo"
+            :evidence="evidencePanel?.references"
+          />
         </a-card>
 
         <a-card v-if="result" class="console-card" :bordered="false" title="任务报告">
-          <div v-if="totalDuration" class="report-meta">总耗时 {{ totalDuration }}</div>
+          <div v-if="totalDuration" class="report-meta">{{ planAt != null && resultAt != null ? '总耗时' : '步骤跨度' }} {{ totalDuration }}</div>
           <Preview editor-id="agent-task-result" :model-value="result" />
         </a-card>
-        <TaskEvidencePanel v-if="taskId" :task-id="taskId" />
+        <TaskEvidencePanel v-if="taskId" :key="taskId" ref="evidencePanel" :task-id="taskId" />
       </div>
 
       <div class="console-side">
