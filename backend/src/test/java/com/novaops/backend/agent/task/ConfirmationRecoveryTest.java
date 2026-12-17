@@ -19,7 +19,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import com.novaops.backend.IsolatedMySql;
 
 class ConfirmationRecoveryTest {
   private final CurrentSession user = new CurrentSession("tester", "tester", "Tester");
@@ -436,13 +436,41 @@ class ConfirmationRecoveryTest {
     assertEquals(1, reads.get());
   }
 
+  @Test
+  void progressIsOwnerScopedVersionedAndSeparateFromNormalConfirmation() {
+    useOptionalMySql();
+    var first = restart(command -> { throw new RejectedExecutionException(); });
+    String id = (String) first.create(user, "恢复统计").get("taskId");
+    var task = database.tasks.findTask(id, "tester");
+    assertEquals("WAITING_RETRY", task.getPhase());
+    assertEquals(1, task.getRetryCount());
+    assertEquals("CAPACITY", task.getRetryReason());
+    assertEquals(0, task.getRecoveryCount());
+    assertTrue(database.tasks.timeline(id, "other").isEmpty());
+    assertEquals(0L, restart().stats(new CurrentSession("other", "other", "other")).get("retryCount"));
+    database.makeDue(id);
+    assertEquals("QUEUED", database.tasks.findTask(id, "tester").getPhase());
+    var resumed = restart();
+    assertEquals(1, resumed.recoverRunningTasks());
+    assertEquals(1, database.tasks.findTask(id, "tester").getRecoveryCount());
+    resumed.confirm(user, id, token(id), true);
+    var done = database.tasks.findTask(id, "tester");
+    assertEquals("DONE", done.getPhase());
+    assertEquals(1, done.getRecoveryCount());
+    assertTrue(done.getEventVersion() > task.getEventVersion());
+    var events = database.tasks.timeline(id, "tester");
+    assertEquals(events, resumed.detail(user, id).get("timeline"));
+    assertEquals(done.getEventVersion(), events.size());
+    for (int i = 0; i < events.size(); i++) assertEquals(i + 1, events.get(i).version());
+    assertEquals(List.of("QUEUED","RETRY","RECOVERING","PLAN","STEP","AWAITING_CONFIRM",
+        "APPROVED","RUNNING","STEP","STEP","DONE"), events.stream().map(e -> e.type()).toList());
+    assertEquals(database.tasks.listSteps(id).get(0).getId(), events.get(4).stepId());
+    assertTrue((long) resumed.stats(user).get("recoveryCount") >= 1);
+    assertEquals(1, writes.get());
+  }
+
   private void useOptionalMySql() {
-    // Optional real MySQL run against a pre-initialized disposable test schema.
-    String url = System.getenv("NOVAOPS_AGENT_TEST_MYSQL_URL");
-    if (url != null) {
-      database = new RecoveryDatabase(new DriverManagerDataSource(url,
-          System.getenv("NOVAOPS_AGENT_TEST_MYSQL_USER"), System.getenv("NOVAOPS_AGENT_TEST_MYSQL_PASSWORD")), false);
-    }
+    if (IsolatedMySql.agentEnabled()) database = new RecoveryDatabase(IsolatedMySql.agent(), false);
   }
 
   @Test

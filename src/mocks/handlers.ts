@@ -440,7 +440,7 @@ export const handlers = [
   http.get('/api/agent/tasks/:id', ({ request, params }) => useMockTaskSession(request, ({ username }) => {
     const task = getMockTask(username, String(params.id))
     return task
-      ? ok({ task: task.record, steps: task.steps, pendingConfirmation: task.pending })
+      ? ok({ task: task.record, steps: task.steps, timeline: task.timeline, pendingConfirmation: task.pending })
       : fail(404, '任务不存在')
   })),
 

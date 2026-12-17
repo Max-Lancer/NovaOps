@@ -25,7 +25,8 @@ import java.util.concurrent.TimeoutException;
 import javax.sql.DataSource;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.condition.EnabledIf;
+import com.novaops.backend.IsolatedMySql;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.context.ApplicationEventPublisher;
@@ -35,12 +36,11 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 
-@EnabledIfEnvironmentVariable(named = "NOVAOPS_TICKET_CHAT_MYSQL_URL", matches = "jdbc:mysql:.+")
+@EnabledIf("com.novaops.backend.IsolatedMySql#chatEnabled")
 class TicketMessageMySqlTest {
   private static final CurrentSession CREATOR = new CurrentSession("u-admin", "admin", "报修人");
   private static final CurrentSession OLD = new CurrentSession("u-staff", "staff", "原处理人");
@@ -205,8 +205,7 @@ class TicketMessageMySqlTest {
 
     @Bean
     DataSource dataSource() {
-      return new DriverManagerDataSource(System.getenv("NOVAOPS_TICKET_CHAT_MYSQL_URL"),
-          System.getenv("NOVAOPS_TICKET_CHAT_MYSQL_USER"), System.getenv("NOVAOPS_TICKET_CHAT_MYSQL_PASSWORD"));
+      return IsolatedMySql.chat();
     }
 
     @Bean

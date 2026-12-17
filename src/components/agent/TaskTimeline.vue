@@ -3,6 +3,7 @@ import { formatDuration } from '@/utils/taskStep'
 
 //任务步骤时间线：工作台与任务中心共用（console.vue / tasks.vue）
 export interface TaskStepView {
+  id?: string
   seq: number
   tool: string
   title: string
@@ -33,7 +34,7 @@ const stepDuration = (index: number): string | null => {
   <a-timeline>
     <a-timeline-item
       v-for="(step, index) in steps"
-      :key="`${step.seq}-${step.tool}`"
+      :key="step.id || `${step.seq}-${step.tool}`"
       :color="statusColor(step.status)"
     >
       <div class="step-line">

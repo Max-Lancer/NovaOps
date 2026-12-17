@@ -59,7 +59,8 @@ class AgentTaskMapperTest {
 
     try (Connection connection = factory.getConfiguration().getEnvironment().getDataSource().getConnection();
         Statement statement = connection.createStatement()) {
-      statement.execute("create table agent_task_lease(task_id varchar(64),lease_until timestamp)");
+      statement.execute(java.nio.file.Files.readString(java.nio.file.Path.of("sql/migration_agent_recovery.sql")));
+      statement.execute(java.nio.file.Files.readString(java.nio.file.Path.of("sql/migration_agent_lease.sql")));
       statement.execute("create table agent_task_runtime(task_id varchar(64))");
       statement.execute("create table agent_task_confirmation(task_id varchar(64),status varchar(20))");
       statement.execute("""
@@ -194,7 +195,7 @@ class AgentTaskMapperTest {
           .containsExactlyInAnyOrder("stale-running", "stale-awaiting");
 
       try (var statement = session.getConnection().createStatement()) {
-        statement.execute("insert into agent_task_lease values('stale-running',dateadd(minute,1,current_timestamp))");
+        statement.execute("insert into agent_task_lease(task_id,lease_until) values('stale-running',dateadd(minute,1,current_timestamp))");
       }
       var cutoff = java.time.LocalDateTime.now().minusMinutes(30);
       assertEquals(0, mapper.failIfStillStale("stale-running", cutoff));

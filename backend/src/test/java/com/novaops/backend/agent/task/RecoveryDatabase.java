@@ -50,6 +50,7 @@ final class RecoveryDatabase {
         String sql = Files.readString(Path.of("sql/novaops_init.sql"));
         String tables = sql.substring(sql.indexOf("create table agent_task ("), sql.indexOf("create table biz_ticket ("));
         run(tables);
+        run(Files.readString(Path.of("sql/migration_agent_recovery.sql")));
         run(Files.readString(Path.of("sql/migration_agent_lease.sql")));
         run(Files.readString(Path.of("sql/migration_agent_confirmation.sql")));
         run(Files.readString(Path.of("sql/migration_agent_execution.sql")));
