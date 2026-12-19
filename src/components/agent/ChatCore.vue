@@ -37,7 +37,7 @@ const closeCitation = () => {
 }
 
 watch(
-  [() => store.conversationId, () => store.messages, () => store.messages.length],
+  [() => store.messages, () => store.messages.length],
   () => {
     closeCitation()
     jumpToLatest()
