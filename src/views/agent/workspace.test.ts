@@ -20,6 +20,7 @@ vi.mock('vue-element-plus-x', async () => {
   return {
     BubbleList: defineComponent({
       props: { list: { type: Array, required: true } },
+      methods: { scrollToBottom() {} },
       template: '<div><div v-for="item in list" :key="item.key"><slot name="content" :item="item" /><slot name="footer" :item="item" /></div></div>',
     }),
     Conversations: defineComponent({ template: '<div />' }),

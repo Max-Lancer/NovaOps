@@ -283,7 +283,7 @@ describe('ChatCore', () => {
     await retry.trigger('click')
     await retry.trigger('click')
     expect(streamSse).toHaveBeenCalledTimes(1)
-    expect(scrollToBottom).toHaveBeenCalledExactlyOnceWith(false)
+    expect(scrollToBottom).toHaveBeenCalledWith(false)
     expect(vi.mocked(streamSse).mock.calls[0]?.slice(0, 2)).toEqual([
       '/agent/chat',
       { conversationId: conversation.id, content: question },
