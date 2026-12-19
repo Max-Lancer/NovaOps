@@ -241,6 +241,62 @@ describe('ChatCore', () => {
     expect(streamSse).toHaveBeenCalledTimes(1)
   })
 
+  it('does not jump again when the first stream event assigns a conversation id', async () => {
+    store.newConversation()
+    let releaseRoute!: () => void
+    const routeGate = new Promise<void>((resolve) => { releaseRoute = resolve })
+    vi.mocked(streamSse).mockImplementationOnce(async (_path, _body, onEvent) => {
+      await routeGate
+      onEvent('route', { conversationId: 'live-new', route: 'CHAT' })
+      onEvent('delta', { conversationId: 'live-new', content: '可以直接提问。' })
+      onEvent('done', { conversationId: 'live-new' })
+    })
+
+    const wrapper = mount(ChatCore, { global: { plugins: [{ install: setupAntd }] } })
+    await wrapper.get('.suggestions button').trigger('click')
+    await flushPromises()
+    expect(store.conversationId).toBe('')
+    expect(store.messages).toHaveLength(2)
+    expect(scrollToBottom).toHaveBeenCalledWith(false)
+    scrollToBottom.mockClear()
+
+    releaseRoute()
+    await flushPromises()
+    expect(store.conversationId).toBe('live-new')
+    expect(store.messages[store.messages.length - 1]?.content).toBe('可以直接提问。')
+    expect(scrollToBottom).not.toHaveBeenCalled()
+  })
+
+  it('jumps to latest after sending a question and after opening another conversation', async () => {
+    const conversation = {
+      id: 'history-scroll', userId: 'user-1', title: '历史对话',
+      createdAt: '2026-12-01', updatedAt: '2026-12-01',
+    }
+    store.newConversation()
+    vi.mocked(streamSse).mockImplementationOnce(async (_path, _body, onEvent) => {
+      onEvent('delta', { content: '先看当前回答。' })
+      onEvent('done', {})
+    })
+    vi.mocked(getConversationApi).mockResolvedValueOnce({
+      conversation,
+      messages: [
+        { id: 'saved-q', conversationId: conversation.id, role: 'user', content: '旧问题', createdAt: conversation.createdAt },
+        { id: 'saved-a', conversationId: conversation.id, role: 'assistant', content: '旧回答', createdAt: conversation.createdAt },
+      ],
+    })
+
+    const wrapper = mount(ChatCore, { global: { plugins: [{ install: setupAntd }] } })
+    await wrapper.get('.suggestions button').trigger('click')
+    await flushPromises()
+    expect(scrollToBottom).toHaveBeenCalledWith(false)
+    scrollToBottom.mockClear()
+
+    expect(await store.openConversation(conversation.id)).toBe(true)
+    await flushPromises()
+    expect(wrapper.get('.md-preview-component').text()).toBe('旧回答')
+    expect(scrollToBottom).toHaveBeenCalledWith(false)
+  })
+
   it('retries a reopened service failure once and keeps the previous turn visible', async () => {
     const conversation = {
       id: 'rag-retry', userId: 'user-1', title: '检查资产',
@@ -283,7 +339,7 @@ describe('ChatCore', () => {
     await retry.trigger('click')
     await retry.trigger('click')
     expect(streamSse).toHaveBeenCalledTimes(1)
-    expect(scrollToBottom).toHaveBeenCalledExactlyOnceWith(false)
+    expect(scrollToBottom).toHaveBeenCalledWith(false)
     expect(vi.mocked(streamSse).mock.calls[0]?.slice(0, 2)).toEqual([
       '/agent/chat',
       { conversationId: conversation.id, content: question },

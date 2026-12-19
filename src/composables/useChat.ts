@@ -30,6 +30,20 @@ export const useChat = () => {
     })
     store.messages.push(assistant)
 
+    // 连续文本每帧合并一次，后台标签页暂停绘制时由定时器兜底。
+    let pending = ''
+    let frame: number | undefined
+    let timer: number | undefined
+    const flushText = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      if (timer !== undefined) window.clearTimeout(timer)
+      frame = timer = undefined
+      const text = pending
+      pending = ''
+      if (text && store.streamController === controller) assistant.content += text
+    }
+    controller.signal.addEventListener('abort', flushText, { once: true })
+
     try {
       await streamSse(
         '/agent/chat',
@@ -37,6 +51,16 @@ export const useChat = () => {
         (event, data) => {
           if (store.streamController !== controller || controller.signal.aborted) return
           if (typeof data.conversationId === 'string') store.conversationId = data.conversationId
+          if (event === 'delta') {
+            pending += String(data.content || '')
+            if (pending && frame === undefined) {
+              frame = requestAnimationFrame(flushText)
+              timer = window.setTimeout(flushText, 120)
+            }
+            return
+          }
+          // 在引用、步骤变更和终止事件前提交已收到的文本。
+          flushText()
           if (event === 'route') {
             assistant.route = data.route as QueryRoute
             assistant.routeReason = String(data.reason || '')
@@ -54,7 +78,6 @@ export const useChat = () => {
               )
             }
           }
-          if (event === 'delta') assistant.content += String(data.content || '')
           if (event === 'citation') assistant.citations = (data.citations || []) as CitationDto[]
           if (event === 'evidence') assistant.evidence = (data.evidence || []) as CitationDto[]
           if (event === 'meta') {
@@ -72,8 +95,10 @@ export const useChat = () => {
         },
         controller.signal,
       )
+      flushText()
       if (store.streamController === controller && !controller.signal.aborted) await store.loadConversations()
     } catch (error) {
+      flushText()
       if (store.streamController !== controller) return
       if ((error as Error).name === 'AbortError') {
         assistant.content = assistant.content || '已停止生成。'
@@ -87,6 +112,7 @@ export const useChat = () => {
       )
       assistant.reasoningExpanded = false
     } finally {
+      controller.signal.removeEventListener('abort', flushText)
       if (store.streamController === controller) {
         store.loading = false
         store.streamController = null

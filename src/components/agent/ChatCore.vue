@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onDeactivated, ref, watch } from 'vue'
-import { FileTextOutlined, RobotOutlined, UserOutlined } from '@ant-design/icons-vue'
+import { ArrowDownOutlined, FileTextOutlined, RobotOutlined, UserOutlined } from '@ant-design/icons-vue'
 import { BubbleList, Welcome, XSender } from 'vue-element-plus-x'
 import type { BubbleListItemProps } from 'vue-element-plus-x/types/BubbleList'
 import type { AgentPlanStepDto, CitationDto, QueryRoute, ValidationStatus } from '@/types/agent'
 import { useChat } from '@/composables/useChat'
+import { useChatScroll } from './useChatScroll'
 
 type ChatBubble = BubbleListItemProps & {
   key: string
@@ -25,7 +26,8 @@ type ChatBubble = BubbleListItemProps & {
 }
 
 const { store, send, stop } = useChat()
-const bubbleListRef = ref<{ scrollToBottom: (smooth?: boolean) => void }>()
+const scroll = useChatScroll()
+const { jumpToLatest } = scroll
 const senderRef = ref<InstanceType<typeof XSender>>()
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
 const activeCitation = ref<CitationDto>()
@@ -34,7 +36,14 @@ const closeCitation = () => {
   activeCitation.value = undefined
 }
 
-watch(() => store.messages, closeCitation)
+watch(
+  [() => store.messages, () => store.messages.length],
+  () => {
+    closeCitation()
+    jumpToLatest()
+  },
+  { flush: 'post' },
+)
 onDeactivated(closeCitation)
 
 const routeLabel: Record<QueryRoute, string> = {
@@ -102,7 +111,7 @@ const retryLastQuestion = async (answerId: string) => {
   if (store.conversationBusy || current?.action !== 'retry' || current.answerId !== answerId) return
   const sending = send(current.question)
   await nextTick()
-  bubbleListRef.value?.scrollToBottom(false)
+  jumpToLatest()
   await sending
 }
 
@@ -182,11 +191,12 @@ const toggleReasoning = (key: string, activeKey: string|string[]) => {
 
       <BubbleList
         v-else
-        ref="bubbleListRef"
+        :ref="scroll.bubbleListRef"
         class="bubble-list"
         :list="bubbleItems"
         max-height="100%"
-        show-back-button
+        :auto-scroll="!scroll.managed.value"
+        :show-back-button="!scroll.managed.value"
         btn-color="var(--nova-primary)"
       >
         <template #avatar="{ item }">
@@ -278,6 +288,14 @@ const toggleReasoning = (key: string, activeKey: string|string[]) => {
           </div>
         </template>
       </BubbleList>
+      <button
+        v-if="bubbleItems.length && !scroll.following.value"
+        type="button"
+        class="jump-to-latest"
+        @click="jumpToLatest"
+      >
+        <ArrowDownOutlined aria-hidden="true" />回到底部
+      </button>
     </div>
 
     <a-modal
@@ -317,7 +335,9 @@ const toggleReasoning = (key: string, activeKey: string|string[]) => {
 
 <style scoped>
 .chat-core{display:grid;grid-template-rows:minmax(0,1fr) auto;height:100%;min-height:0;background:var(--nova-surface)}
-.message-stage{min-height:0;overflow:hidden;background:linear-gradient(180deg,color-mix(in srgb,var(--nova-primary) 4%,var(--nova-surface)) 0,var(--nova-surface) 180px)}
+.message-stage{position:relative;min-height:0;overflow:hidden;background:linear-gradient(180deg,color-mix(in srgb,var(--nova-primary) 4%,var(--nova-surface)) 0,var(--nova-surface) 180px)}
+.jump-to-latest{position:absolute;z-index:2;bottom:16px;left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:6px;padding:7px 14px;color:var(--nova-primary);background:var(--nova-surface-elevated);border:1px solid var(--nova-border);border-radius:999px;box-shadow:0 3px 10px rgba(15,23,42,.08);cursor:pointer}
+.jump-to-latest:hover,.jump-to-latest:focus-visible{border-color:var(--nova-primary)}
 .bubble-list{height:100%;padding:24px clamp(16px,4vw,56px)}
 .welcome-wrap{display:grid;place-content:center;justify-items:center;height:100%;padding:32px;text-align:center}
 .welcome-wrap :deep(.el-welcome){max-width:620px;background:transparent}
