@@ -5,7 +5,7 @@
 
 
 import type { RouteRecordRaw } from 'vue-router'
-import { withChatUiStyles } from '@/utils/chatUi'
+import ChatEntry from '@/views/agent/ChatEntry.vue'
 import { AGENT_CHAT, AGENT_CONSOLE, AGENT_TASKS, AGENT_WORKSPACE } from './agentRoutes'
 //路由配置对象的类型
 //框架提供的类型定义，用来约束你的数据结构。
@@ -59,7 +59,7 @@ export const staticRoutes: RouteRecordRaw[] = [
           {
             path: AGENT_CHAT,
             name: 'AgentChat',
-            component: () => withChatUiStyles(() => import('@/views/agent/chat.vue')),
+            component: ChatEntry,
             meta: { title: 'AI 问答', permission: 'agent:chat' },
           },
           {

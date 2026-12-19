@@ -18,10 +18,11 @@ function setHidden(value: boolean) {
 
 function mountList() {
   const visible = ref(true)
-  mount({
+  const wrapper = mount({
     render: () => h(KeepAlive, () => visible.value ? h(KbList) : null),
   }, {
     global: {
+      renderStubDefaultSlot: true,
       stubs: {
         ACard: true, AForm: true, AFormItem: true, AInput: true, ASelect: true, AUpload: true,
         AModal: true, AAlert: true, ADrawer: true, AButton: true, ATable: true, ATag: true,
@@ -29,7 +30,7 @@ function mountList() {
       },
     },
   })
-  return visible
+  return { visible, wrapper }
 }
 
 enableAutoUnmount(afterEach)
@@ -47,7 +48,7 @@ afterEach(() => {
 it('ignores late responses and visibility changes while the tab is deactivated', async () => {
   let finish!: (data: typeof pending) => void
   documents.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
-  const visible = mountList()
+  const { visible } = mountList()
   expect(documents).toHaveBeenCalledTimes(1)
   visible.value = false
   await nextTick()
@@ -77,6 +78,28 @@ it('defers hidden requests and stops polling when processing completes', async (
   setHidden(false)
   await vi.advanceTimersByTimeAsync(9000)
   expect(documents).toHaveBeenCalledTimes(2)
+})
+
+it('retries an interrupted refresh on return even if the old list was ready', async () => {
+  documents.mockResolvedValueOnce(ready)
+    .mockReturnValueOnce(new Promise(() => {}))
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue(ready)
+  const { wrapper } = mountList()
+  await nextTick()
+  await wrapper.get('.filters a-button-stub').trigger('click')
+  expect(documents).toHaveBeenCalledTimes(2)
+  setHidden(true)
+  setHidden(false)
+  await nextTick()
+  expect(documents).toHaveBeenCalledTimes(3)
+  setHidden(true)
+  setHidden(false)
+  await vi.advanceTimersByTimeAsync(9000)
+  expect(documents).toHaveBeenCalledTimes(4)
+  setHidden(true)
+  setHidden(false)
+  expect(documents).toHaveBeenCalledTimes(4)
 })
 
 it('does not overlap slow polls and stops after three consecutive errors', async () => {

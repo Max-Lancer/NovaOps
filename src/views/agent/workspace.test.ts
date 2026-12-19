@@ -13,8 +13,9 @@ import { useChatStore } from '@/store/chat'
 import { usePermissionStore } from '@/store/permission'
 import request from '@/utils/request'
 
+const loadChatUi = vi.hoisted(() => vi.fn((loader: () => Promise<unknown>) => loader()))
 vi.mock('@/utils/chatUi', () => ({
-  withChatUiStyles: (loader: () => Promise<unknown>) => loader(),
+  withChatUiStyles: loadChatUi,
   prefetchChatUi: vi.fn(),
 }))
 vi.mock('@/utils/request', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
@@ -80,6 +81,7 @@ const mountWorkspace = async (permissions: string[], initialPath = '/agent') => 
     attachTo: document.body,
     global: { plugins: [pinia, router, { install: setupAntd }] },
   })
+  await vi.dynamicImportSettled()
   await flushPromises()
   return { wrapper, router }
 }
@@ -98,6 +100,30 @@ describe('Agent workspace', () => {
   })
 
   afterEach(() => vi.unstubAllGlobals())
+
+  it('retains the direct chat query after a resource failure and sends once on retry', async () => {
+    loadChatUi.mockRejectedValueOnce(new Error('stylesheet failed'))
+    const chat = startStream()
+    const fetchStream = vi.fn<typeof fetch>().mockResolvedValueOnce(chat.response)
+    vi.stubGlobal('fetch', fetchStream)
+    const { wrapper, router } = await mountWorkspace(['agent:chat'], '/agent/chat?q=VPN&from=home')
+    expect(router.currentRoute.value.query).toEqual({ q: 'VPN', from: 'home' })
+    expect(wrapper.get('.chat-entry [role="alert"]').text()).toContain('加载失败')
+    expect(wrapper.find('.chat-core').exists()).toBe(false)
+    expect(fetchStream).not.toHaveBeenCalled()
+
+    const retry = wrapper.get('.chat-entry button')
+    await Promise.all([retry.trigger('click'), retry.trigger('click')])
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(wrapper.find('.chat-core').exists()).toBe(true)
+    expect(router.currentRoute.value.query).toEqual({ from: 'home' })
+    expect(fetchStream).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(String(fetchStream.mock.calls[0]![1]?.body))).toMatchObject({ content: 'VPN' })
+    chat.emit('done', {})
+    chat.finish()
+    await flushPromises()
+  })
 
   it('keeps both SSE streams alive across tabs and only confirms from the workbench', async () => {
     const chat = startStream()

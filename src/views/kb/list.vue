@@ -36,7 +36,6 @@ const fetchList = async () => {
     needsRefresh = true
     return
   }
-  needsRefresh = false
   const current = ++request
   loading.value = true
   try {
@@ -51,8 +50,12 @@ const fetchList = async () => {
     list.value = data.list
     total.value = data.total
     pollFailures = 0
+    needsRefresh = false
   } catch {
-    if (current === request) pollFailures++
+    if (current === request) {
+      needsRefresh = true
+      pollFailures++
+    }
   } finally {
     if (current === request) {
       loading.value = false
@@ -109,7 +112,12 @@ onBeforeUnmount(deactivate)
   <a-card title="知识库管理">
     <template #extra><Permission code="kb:edit"><a-upload :show-upload-list="false" :before-upload="beforeUpload" accept=".md,.pdf,.doc,.docx"><a-button type="primary" :loading="uploading">上传文档</a-button></a-upload></Permission></template>
     <a-alert type="info" show-icon message="上传后将自动解析、分块并向量化；支持 md、pdf、doc、docx，最大 30MB。大文件按 5MB 分片上传，中断后重传可续传，相同内容自动秒传。" class="hint" />
-    <div v-if="uploading" class="upload-progress"><div class="upload-progress-bar" :style="{width:`${uploadPercent}%`}"></div><span>{{uploadPhase}} {{uploadPercent}}%</span></div>
+    <div v-if="uploading" class="upload-progress">
+      <span>{{ uploadPhase }} {{ uploadPercent }}%</span>
+      <div class="upload-track">
+        <div class="upload-progress-bar" :style="{ width: uploadPercent + '%' }"></div>
+      </div>
+    </div>
     <a-form layout="inline" class="filters">
       <a-form-item><a-input v-model:value="filters.keyword" allow-clear placeholder="文件名或标题" /></a-form-item>
       <a-form-item label="类型"><a-select v-model:value="filters.fileType" allow-clear style="width:120px" :options="['md','pdf','doc','docx'].map(value=>({label:value.toUpperCase(),value}))" /></a-form-item>
@@ -130,7 +138,7 @@ onBeforeUnmount(deactivate)
 
 <style scoped>
 .hint,.filters{margin-bottom:16px}.chunk-card{width:100%;white-space:pre-wrap;line-height:1.7}
-.upload-progress{position:relative;height:20px;margin-bottom:16px;background:var(--nova-fill);border-radius:var(--nova-radius-md);overflow:hidden}
+.upload-progress{margin-bottom:16px;font-size:12px;line-height:20px;color:var(--nova-text)}
+.upload-track{height:8px;background:var(--nova-fill);border-radius:var(--nova-radius-md);overflow:hidden}
 .upload-progress-bar{height:100%;background:var(--nova-primary);transition:width .2s}
-.upload-progress span{position:absolute;inset:0;text-align:center;font-size:12px;line-height:20px;color:var(--nova-text-secondary)}
 </style>
