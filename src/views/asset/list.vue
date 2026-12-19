@@ -488,6 +488,6 @@ onMounted(() => {
   justify-content: flex-end;
   margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px dashed #f0f0f0;
+  border-top: 1px dashed var(--nova-border);
 }
 </style>

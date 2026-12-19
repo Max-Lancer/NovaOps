@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatFloatWidget from './ChatFloatWidget.vue'
 
 const loadConversations = vi.hoisted(() => vi.fn())
+const withStyles = vi.hoisted(() => vi.fn((loader: () => Promise<unknown>) => loader()))
+vi.mock('@/utils/chatUi', () => ({
+  withChatUiStyles: withStyles,
+  prefetchChatUi: vi.fn(),
+}))
 vi.mock('@/store/chat', () => ({
   useChatStore: () => ({ loadConversations, conversations: [], conversationBusy: false }),
 }))
@@ -67,6 +72,17 @@ afterEach(() => {
 })
 
 describe('floating AI assistant', () => {
+  it('allows retrying a failed chat load without closing the panel', async () => {
+    withStyles.mockRejectedValueOnce(new Error('offline'))
+    const { wrapper, click } = mountWidget()
+    await click()
+    await wrapper.get('.chat-load-state button').trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="chat-core"]').isVisible()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('docks to both edges and ignores the click emitted at the end of a drag', async () => {
     const { wrapper, launcher, root, drag, click } = mountWidget()
 

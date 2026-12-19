@@ -106,13 +106,13 @@ const handlePageSizeChange = (_current: number, pageSize: number) => {
 }
 
 .pro-table-search-card {
-  border-radius: 8px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  border-radius: var(--nova-radius-md);
+  box-shadow: var(--nova-shadow-xs);
 }
 
 .pro-table-card {
-  border-radius: 8px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  border-radius: var(--nova-radius-md);
+  box-shadow: var(--nova-shadow-xs);
 }
 
 .pro-table-header {
@@ -129,7 +129,7 @@ const handlePageSizeChange = (_current: number, pageSize: number) => {
   align-items: center;
   font-size: 16px;
   font-weight: 600;
-  color: #1f2329;
+  color: var(--nova-text);
 }
 
 .title-text {

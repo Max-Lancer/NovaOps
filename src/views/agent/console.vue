@@ -723,7 +723,7 @@ onBeforeUnmount(() => {
 .agent-console{display:grid;gap:14px;height:100%;min-height:0;overflow:auto;padding:16px clamp(14px,3vw,40px);background:var(--nova-surface)}
 .console-grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start}
 @media(max-width:1100px){.console-grid{grid-template-columns:minmax(0,1fr)}}
-.console-card{border:1px solid var(--nova-border);border-radius:12px;box-shadow:0 6px 18px rgba(15,23,42,.04)}
+.console-card{border:1px solid var(--nova-border);border-radius:var(--nova-radius-lg);box-shadow:var(--nova-shadow-sm)}
 .console-block{border-radius:10px}
 .console-main,.console-side{display:grid;gap:14px;min-width:0}
 .suggestions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}

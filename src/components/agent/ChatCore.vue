@@ -344,7 +344,7 @@ const toggleReasoning = (key: string, activeKey: string|string[]) => {
 .suggestions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;max-width:700px;margin-top:18px}
 .suggestions button{padding:9px 14px;border:1px solid var(--nova-border);border-radius:999px;background:var(--nova-surface-elevated);color:var(--nova-text);cursor:pointer;transition:border-color .2s,transform .2s}
 .suggestions button:hover{border-color:var(--nova-primary);transform:translateY(-1px)}
-.message-avatar{display:grid;width:34px;height:34px;place-items:center;border:1px solid var(--nova-border);border-radius:10px;background:var(--nova-surface-elevated);color:var(--nova-primary);box-shadow:0 4px 12px rgba(15,23,42,.08)}
+.message-avatar{display:grid;width:34px;height:34px;place-items:center;border:1px solid var(--nova-border);border-radius:10px;background:var(--nova-surface-elevated);color:var(--nova-primary);box-shadow:var(--nova-shadow-sm)}
 .message-avatar.user{border-color:transparent;background:var(--nova-primary);color:#fff}
 .user-message{color:inherit;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
 .assistant-message{display:grid;gap:10px;min-width:0}
@@ -355,7 +355,7 @@ const toggleReasoning = (key: string, activeKey: string|string[]) => {
 .reasoning-title{color:var(--nova-text-secondary);font-size:13px;font-weight:600;letter-spacing:.01em}
 .bubble-list :deep(.elx-bubble--end){--elx-bubble-bg:var(--nova-primary);--elx-bubble-text-color:#fff}
 .bubble-list :deep(.elx-bubble--start){--elx-bubble-bg:var(--nova-surface-elevated);--elx-bubble-text-color:var(--nova-text);--elx-bubble-border-color:var(--nova-border)}
-.bubble-list :deep(.elx-bubble--start .elx-bubble__content){border:1px solid var(--nova-border);box-shadow:0 4px 14px rgba(15,23,42,.04)}
+.bubble-list :deep(.elx-bubble--start .elx-bubble__content){border:1px solid var(--nova-border);box-shadow:var(--nova-shadow-xs)}
 .bubble-list :deep(.markdown-preview),
 .bubble-list :deep(.markdown-preview .md-editor),
 .bubble-list :deep(.markdown-preview .md-editor-preview-wrapper),
@@ -432,7 +432,7 @@ const toggleReasoning = (key: string, activeKey: string|string[]) => {
 .evidence-card pre{max-height:220px;margin:0;padding:10px;overflow:auto;border-radius:6px;background:var(--nova-surface);color:var(--nova-text);font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .sender-dock{display:grid;gap:8px;padding:14px clamp(16px,4vw,56px) 12px;border-top:1px solid var(--nova-border);background:color-mix(in srgb,var(--nova-surface) 94%,transparent);backdrop-filter:blur(12px)}
 .nova-sender{width:100%}
-.nova-sender :deep(.el-sender-wrap){border-color:var(--nova-border);background:var(--nova-surface-elevated);box-shadow:0 10px 30px rgba(15,23,42,.08)}
+.nova-sender :deep(.el-sender-wrap){border-color:var(--nova-border);background:var(--nova-surface-elevated);box-shadow:var(--nova-shadow-md)}
 .sender-note{margin:0;color:var(--nova-text-secondary);font-size:12px;text-align:center}
 @media(max-width:760px){.bubble-list{padding:16px 10px}.sender-dock{padding:10px}.welcome-wrap{padding:20px}.suggestions{display:grid;width:100%}.suggestions button{text-align:left}}
 </style>

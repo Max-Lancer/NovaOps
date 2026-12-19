@@ -61,6 +61,8 @@ const trendChart = ref<ECharts>()
 const pieChart = ref<ECharts>()
 const barChart = ref<ECharts>()
 let chartResizeObserver: ResizeObserver | undefined
+let disposed = false
+let resizeFrame: number | undefined
 
 const greeting = computed(() => {
   const name = authStore.user?.displayName || authStore.user?.username || 'User'
@@ -72,15 +74,31 @@ const applyQuickRange = (days: number) => {
   rangeValue.value = [dayjs().subtract(days - 1, 'day').startOf('day'), dayjs().endOf('day')]
 }
 
-const chartColors = () => ({ text: getComputedStyle(document.documentElement).getPropertyValue('--nova-text').trim(), secondary: getComputedStyle(document.documentElement).getPropertyValue('--nova-text-secondary').trim(), border: getComputedStyle(document.documentElement).getPropertyValue('--nova-border').trim(), primary: themeStore.primaryColor })
-const createTrendOption = (data: DashboardMetricsDto): ECOption => ({
-  textStyle: { color: chartColors().text },
+interface ChartColors {
+  text: string
+  secondary: string
+  border: string
+  primary: string
+}
+
+const readChartColors = (): ChartColors => {
+  const style = getComputedStyle(document.documentElement)
+  return {
+    text: style.getPropertyValue('--nova-text').trim(),
+    secondary: style.getPropertyValue('--nova-text-secondary').trim(),
+    border: style.getPropertyValue('--nova-border').trim(),
+    primary: themeStore.primaryColor,
+  }
+}
+
+const createTrendOption = (data: DashboardMetricsDto, colors: ChartColors): ECOption => ({
+  textStyle: { color: colors.text },
   tooltip: { trigger: 'axis' },
   legend: {
     top: 0,
     right: 20,
     data: ['新增工单', '完成工单'],
-    textStyle: { color: chartColors().text },
+    textStyle: { color: colors.text },
   },
   grid: {
     left: 20,
@@ -93,16 +111,16 @@ const createTrendOption = (data: DashboardMetricsDto): ECOption => ({
     type: 'category',
     data: data.trend.dates,
     boundaryGap: false,
-    axisLine: { lineStyle: { color: chartColors().border } },
+    axisLine: { lineStyle: { color: colors.border } },
     axisLabel: {
-      color: chartColors().secondary,
+      color: colors.secondary,
       formatter: (value: string) => (value.length > 5 ? value.slice(5) : value),
     },
   },
   yAxis: {
     type: 'value',
-    axisLabel: { color: chartColors().secondary },
-    splitLine: { lineStyle: { type: 'dashed', color: chartColors().border } },
+    axisLabel: { color: colors.secondary },
+    splitLine: { lineStyle: { type: 'dashed', color: colors.border } },
   },
   series: [
     {
@@ -114,7 +132,7 @@ const createTrendOption = (data: DashboardMetricsDto): ECOption => ({
       lineStyle: { width: 3 },
       areaStyle: { opacity: 0.1 },
       data: data.trend.created,
-      color: chartColors().primary,
+      color: colors.primary,
     },
     {
       name: '完成工单',
@@ -130,11 +148,11 @@ const createTrendOption = (data: DashboardMetricsDto): ECOption => ({
   ],
 })
 
-const createPieOption = (data: DashboardMetricsDto): ECOption => {
+const createPieOption = (data: DashboardMetricsDto, colors: ChartColors): ECOption => {
   const total = data.categories.reduce((sum, item) => sum + item.value, 0)
 
   return {
-    textStyle: { color: chartColors().text },
+    textStyle: { color: colors.text },
     tooltip: {
       trigger: 'item',
       formatter: (params: any) => {
@@ -151,7 +169,7 @@ const createPieOption = (data: DashboardMetricsDto): ECOption => {
       left: 'center',
       itemWidth: 10,
       itemHeight: 10,
-      textStyle: { color: chartColors().text, fontSize: 12 },
+      textStyle: { color: colors.text, fontSize: 12 },
       formatter: (name: string) => {
         const item = data.categories.find((c) => c.name === name)
         const val = item ? item.value : 0
@@ -181,25 +199,25 @@ const createPieOption = (data: DashboardMetricsDto): ECOption => {
             show: false,
           },
         },
-        color: [chartColors().primary, '#22c55e', '#f59e0b', '#8b5cf6'],
+        color: [colors.primary, '#22c55e', '#f59e0b', '#8b5cf6'],
         data: data.categories,
       },
     ],
   }
 }
 
-const createBarOption = (data: DashboardMetricsDto): ECOption => ({
-  textStyle: { color: chartColors().text },
+const createBarOption = (data: DashboardMetricsDto, colors: ChartColors): ECOption => ({
+  textStyle: { color: colors.text },
   tooltip: { trigger: 'axis' },
   grid: { left: 50, right: 20, top: 24, bottom: 24 },
   xAxis: {
     type: 'value',
-    splitLine: { lineStyle: { type: 'dashed', color: chartColors().border } },
+    splitLine: { lineStyle: { type: 'dashed', color: colors.border } },
   },
   yAxis: {
     type: 'category',
     data: data.durations.map((item) => item.name),
-    axisLabel: { color: chartColors().secondary },
+    axisLabel: { color: colors.secondary },
   },
   series: [
     {
@@ -230,18 +248,31 @@ const resizeAllCharts = () => {
   safeResize(barChart.value, barRef.value)
 }
 
-const renderCharts = () => {
-  if (!metrics.value) {
+// 尺寸变化统一走 rAF 合并，一帧内多次触发只 resize 一次
+const scheduleResize = () => {
+  if (disposed || resizeFrame !== undefined) {
     return
   }
-  trendChart.value?.setOption(createTrendOption(metrics.value), true)
-  pieChart.value?.setOption(createPieOption(metrics.value), true)
-  barChart.value?.setOption(createBarOption(metrics.value), true)
-  nextTick(resizeAllCharts)
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = undefined
+    resizeAllCharts()
+  })
+}
+
+const renderCharts = () => {
+  if (disposed || !metrics.value) {
+    return
+  }
+  const colors = readChartColors()
+  trendChart.value?.setOption(createTrendOption(metrics.value, colors), true)
+  pieChart.value?.setOption(createPieOption(metrics.value, colors), true)
+  barChart.value?.setOption(createBarOption(metrics.value, colors), true)
+  scheduleResize()
 }
 
 const initCharts = async () => {
   await nextTick()
+  if (disposed) return
   if (!trendChart.value && trendRef.value) {
     trendChart.value = init(trendRef.value)
   }
@@ -255,7 +286,7 @@ const initCharts = async () => {
     chartResizeObserver = new ResizeObserver((entries) => {
       const hasVisibleEntry = entries.some((entry) => entry.contentRect.width > 0 && entry.contentRect.height > 0)
       if (hasVisibleEntry) {
-        resizeAllCharts()
+        scheduleResize()
       }
     })
     ;[trendRef.value, pieRef.value, barRef.value].forEach((element) => {
@@ -303,23 +334,26 @@ watch(() => [themeStore.resolvedMode, themeStore.primaryColor], () => { void nex
 
 onMounted(() => {
   void fetchMetrics()
-  window.addEventListener('resize', resizeAllCharts)
 })
 
+// 首次挂载时 onActivated 也会触发，那一次已在 onMounted 拉过数据，不重复请求
+let activatedOnce = false
 onActivated(() => {
-  // 切回 Dashboard 时自动拉取最新工单统计
+  if (!activatedOnce) {
+    activatedOnce = true
+    return
+  }
+  // 切回仪表盘时刷新工单统计。
   void fetchMetrics()
-  void nextTick(() => {
-    resizeAllCharts()
-    // 防御性延时：确保 keep-alive 激活和过渡动画结束后准确获取实际容器宽度
-    setTimeout(resizeAllCharts, 60)
-    setTimeout(resizeAllCharts, 250)
-  })
+  scheduleResize()
 })
 
 onBeforeUnmount(() => {
   metricsRequest++
-  window.removeEventListener('resize', resizeAllCharts)
+  disposed = true
+  if (resizeFrame !== undefined) {
+    cancelAnimationFrame(resizeFrame)
+  }
   chartResizeObserver?.disconnect()
   trendChart.value?.dispose()
   pieChart.value?.dispose()
@@ -444,8 +478,8 @@ onBeforeUnmount(() => {
   margin-bottom: 0;
 }
 
-.metric-card,.chart-card{height:100%;overflow:hidden;border:1px solid color-mix(in srgb,var(--nova-border) 78%,transparent);border-radius:12px;box-shadow:0 8px 24px rgba(15,23,42,.05)}
-.metric-card{position:relative}.metric-card::before{position:absolute;top:0;right:0;left:0;height:3px;content:''}.metric-blue::before{background:var(--nova-primary)}.metric-green::before{background:#22c55e}.metric-orange::before{background:#f59e0b}.metric-violet::before{background:#8b5cf6}
+.metric-card,.chart-card{height:100%;overflow:hidden;border:1px solid color-mix(in srgb,var(--nova-border) 78%,transparent);border-radius:var(--nova-radius-lg);box-shadow:var(--nova-shadow-md)}
+.metric-card{position:relative}.metric-card::before{position:absolute;top:0;right:0;left:0;height:3px;content:''}.metric-blue::before{background:var(--nova-primary)}.metric-green::before{background:var(--nova-success)}.metric-orange::before{background:var(--nova-warning)}.metric-violet::before{background:var(--nova-violet)}
 .metric-card :deep(.ant-statistic-content){font-weight:650;letter-spacing:-.03em}.metric-card :deep(.ant-statistic-title){color:var(--nova-text-secondary)}
 .chart-spin,.chart-spin :deep(.ant-spin-container){display:block;height:100%}
 

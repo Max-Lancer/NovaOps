@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, h, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { type MenuProps, type TabsProps } from 'ant-design-vue'
 import {
@@ -24,6 +24,23 @@ import ThemeSettings from '@/components/theme/ThemeSettings.vue'
 import { AGENT_CHAT, AGENT_WORKSPACE, isAgentPath } from '@/router/agentRoutes'
 
 const ChatFloatWidget = defineAsyncComponent(() => import('@/components/chat/ChatFloatWidget.vue'))
+
+// 悬浮助手不参与首屏：等浏览器空闲再挂载，避免和首屏资源抢带宽
+const showChatWidget = ref(false)
+let cancelIdleMount: (() => void) | undefined
+onMounted(() => {
+  const mountWidget = () => {
+    showChatWidget.value = true
+  }
+  if (typeof window.requestIdleCallback === 'function') {
+    const handle = window.requestIdleCallback(mountWidget, { timeout: 2000 })
+    cancelIdleMount = () => window.cancelIdleCallback(handle)
+  } else {
+    const handle = window.setTimeout(mountWidget, 300)
+    cancelIdleMount = () => window.clearTimeout(handle)
+  }
+})
+onBeforeUnmount(() => cancelIdleMount?.())
 
 type MenuItem = Required<MenuProps>['items'][number]
 
@@ -278,7 +295,7 @@ const openAgentChat = () => {
     </a-layout>
 
     <!-- 全局右下角客服悬浮助手 -->
-    <ChatFloatWidget />
+    <ChatFloatWidget v-if="showChatWidget" />
   </a-layout>
 </template>
 
@@ -358,8 +375,8 @@ const openAgentChat = () => {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #22c55e;
-  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
+  background: var(--nova-success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nova-success) 25%, transparent);
   animation: pulse-glow 2s infinite ease-in-out;
 }
 
@@ -371,7 +388,7 @@ const openAgentChat = () => {
   50% {
     transform: scale(1.35);
     opacity: 1;
-    box-shadow: 0 0 8px rgba(34, 197, 94, 0.6);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--nova-success) 60%, transparent);
   }
 }
 
