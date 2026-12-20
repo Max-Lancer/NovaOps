@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue'
-import { Modal, message, type TablePaginationConfig, type TableProps, type UploadProps } from 'ant-design-vue'
+import { Modal, Upload, message, type TablePaginationConfig, type TableProps, type UploadProps } from 'ant-design-vue'
 import dayjs from 'dayjs'
 import { deleteKbDocumentApi, getKbDocumentChunksApi, getKbDocumentsApi, retryKbDocumentApi, updateKbDocumentTitleApi } from '@/api/kb'
-import { uploadFileResumable } from '@/utils/kbUpload'
+import { KbUploadError, uploadFileResumable } from '@/utils/kbUpload'
 import type { UploadPhase } from '@/utils/kbUpload'
 import type { KbChunkDto, KbDocumentDto, KbDocumentStatus } from '@/types/kb'
 
@@ -14,7 +14,7 @@ const list=ref<KbDocumentDto[]>([]),chunks=ref<KbChunkDto[]>([]),selected=ref<Kb
 const page=ref(1),pageSize=ref(10),total=ref(0)
 const filters=reactive<{keyword:string;fileType?:string;status?:KbDocumentStatus}>({keyword:''})
 const columns:TableProps['columns']=[{title:'文档',dataIndex:'title',key:'title'},{title:'源文件',dataIndex:'fileName',key:'fileName'},{title:'类型',dataIndex:'fileType',key:'fileType',width:90},{title:'状态',key:'status',width:130},{title:'分块',dataIndex:'chunkCount',key:'chunkCount',width:90},{title:'更新时间',key:'updatedAt',width:180},{title:'操作',key:'actions',width:250}]
-const statusMeta:Record<KbDocumentStatus,{label:string;color:string}>={PARSING:{label:'解析中',color:'processing'},VECTORIZING:{label:'向量化中',color:'processing'},READY:{label:'就绪',color:'success'},FAILED:{label:'失败',color:'error'}}
+const statusMeta:Record<KbDocumentStatus,{label:string;color:string}>={PARSING:{label:'解析中，不可检索',color:'processing'},VECTORIZING:{label:'向量化中，不可检索',color:'processing'},READY:{label:'可检索',color:'success'},FAILED:{label:'失败',color:'error'}}
 const hasPending=computed(()=>list.value.some(item=>item.status==='PARSING'||item.status==='VECTORIZING'))
 let pollTimer: number | undefined
 let pollFailures = 0
@@ -84,18 +84,66 @@ const deactivate = () => {
   pausePolling()
 }
 
-const uploadPhaseText:Record<UploadPhase,string>={hashing:'计算文件摘要',uploading:'上传分片',merging:'合并分片并解析'}
-const beforeUpload:UploadProps['beforeUpload']=async(file)=>{
-  const ext=file.name.split('.').pop()?.toLowerCase()
-  if(!['md','pdf','doc','docx'].includes(ext||'')){message.error('仅支持 md/pdf/doc/docx');return false}
-  if(file.size>30*1024*1024){message.error('文件不能超过 30MB');return false}
-  uploading.value=true;uploadPercent.value=0;uploadPhase.value=uploadPhaseText.hashing
-  try{
-    const result=await uploadFileResumable(file as File,(progress)=>{uploadPhase.value=uploadPhaseText[progress.phase];uploadPercent.value=progress.percent})
-    message.success(result.instant?'该文件已存在，已直接复用（秒传）':'上传成功，后台正在解析')
+const uploadPhaseText: Record<UploadPhase, string> = {
+  hashing: '计算文件摘要',
+  uploading: '上传分片',
+  merging: '合并分片',
+}
+
+const showUploadResult = (result: Awaited<ReturnType<typeof uploadFileResumable>>) => {
+  if (result.instant) {
+    message.success('该文件已存在，当前可检索')
+    return
+  }
+  switch (result.document?.status) {
+    case 'PARSING':
+      message.success('文件已上传，正在解析，尚不可检索')
+      break
+    case 'VECTORIZING':
+      message.success('文件已上传，正在向量化，尚不可检索')
+      break
+    case 'READY':
+      message.success('文件已上传，当前可检索')
+      break
+    case 'FAILED':
+      message.error('文档解析失败，请在列表中点击“重试”')
+      break
+    default:
+      message.warning('未能确认文档状态，请刷新列表查看')
+  }
+}
+
+const beforeUpload: UploadProps['beforeUpload'] = async (file) => {
+  // 自行处理上传，避免组件的隐藏列表在页面缓存期间一直持有 File。
+  if (uploading.value) return Upload.LIST_IGNORE
+  const ext = file.name.split('.').pop()?.toLowerCase()
+  if (!['md', 'pdf', 'doc', 'docx'].includes(ext || '')) {
+    message.error('仅支持 md/pdf/doc/docx')
+    return Upload.LIST_IGNORE
+  }
+  if (file.size > 30 * 1024 * 1024) {
+    message.error('文件不能超过 30MB')
+    return Upload.LIST_IGNORE
+  }
+  uploading.value = true
+  uploadPercent.value = 0
+  uploadPhase.value = uploadPhaseText.hashing
+  try {
+    const result = await uploadFileResumable(file as File, (progress) => {
+      uploadPhase.value = uploadPhaseText[progress.phase]
+      uploadPercent.value = progress.percent
+    })
+    showUploadResult(result)
     await fetchList()
-  }finally{uploading.value=false;uploadPercent.value=0;uploadPhase.value=''}
-  return false
+  } catch (error) {
+    // 初始化和合并接口由拦截器提示。分片失败与本地错误在这里提示一次。
+    if (error instanceof KbUploadError) message.error(error.message)
+  } finally {
+    uploading.value = false
+    uploadPercent.value = 0
+    uploadPhase.value = ''
+  }
+  return Upload.LIST_IGNORE
 }
 const showChunks=async(document:KbDocumentDto)=>{selected.value=document;chunks.value=await getKbDocumentChunksApi(document.id);drawerOpen.value=true}
 const editTitle=(document:KbDocumentDto)=>{selected.value=document;editingTitle.value=document.title;titleOpen.value=true}
@@ -111,7 +159,7 @@ onBeforeUnmount(deactivate)
 <template>
   <a-card title="知识库管理">
     <template #extra><Permission code="kb:edit"><a-upload :show-upload-list="false" :before-upload="beforeUpload" accept=".md,.pdf,.doc,.docx"><a-button type="primary" :loading="uploading">上传文档</a-button></a-upload></Permission></template>
-    <a-alert type="info" show-icon message="上传后将自动解析、分块并向量化；支持 md、pdf、doc、docx，最大 30MB。大文件按 5MB 分片上传，中断后重传可续传，相同内容自动秒传。" class="hint" />
+    <a-alert type="info" show-icon message="上传完成只表示文件已接收。解析和向量化完成前不可检索；只有状态为“可检索”的文档才能预览分块。支持 md、pdf、doc、docx，最大 30MB。大文件按 5MB 分片上传，中断后重传只补缺失分片，相同内容自动秒传。" class="hint" />
     <div v-if="uploading" class="upload-progress">
       <span>{{ uploadPhase }} {{ uploadPercent }}%</span>
       <div class="upload-track">
