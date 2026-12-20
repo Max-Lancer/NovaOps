@@ -27,6 +27,14 @@ export const retryKbDocumentApi = (id:string) => request.post<KbDocumentDto>(`/k
 
 // 分片上传三接口：init 判定秒传/返回续传进度，chunks 逐片上传，merge 校验摘要并建档
 export const initKbUploadApi = (payload:KbUploadInitDto) => request.post<KbUploadInitResultDto,KbUploadInitDto>('/kb/uploads/init',payload)
-export const uploadKbChunkApi = (sessionId:string,index:number,chunk:Blob,fileName:string) => { const data=new FormData();data.append('file',chunk,fileName);return request.post<void,FormData>(`/kb/uploads/${sessionId}/chunks?index=${index}`,data,{timeout:60000}) }
+export const uploadKbChunkApi = (sessionId: string, index: number, chunk: Blob, fileName: string) => {
+  const data = new FormData()
+  data.append('file', chunk, fileName)
+  // 并发分片可能同时失败，由上传任务在所有在途请求结束后统一提示。
+  return request.post<void, FormData>(`/kb/uploads/${sessionId}/chunks?index=${index}`, data, {
+    timeout: 60000,
+    skipErrorToast: true,
+  })
+}
 export const mergeKbUploadApi = (sessionId:string) => request.post<KbDocumentDto>(`/kb/uploads/${sessionId}/merge`,undefined,{timeout:120000})
 export const replaceKbDocumentApi = (id:string,file:File,title?:string) => { const data=new FormData();data.append('file',file);if(title)data.append('title',title);return request.post<KbDocumentDto,FormData>(`/kb/documents/${id}/replace`,data,{timeout:60000}) }
