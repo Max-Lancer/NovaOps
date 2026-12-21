@@ -12,6 +12,7 @@ COPY . .
 
 # 生产构建下 main.ts 不会启用 MSW，/api 由 Nginx 代理到后端
 ARG VITE_API_BASE_URL=/api
+ARG VITE_SHOW_DEMO_ACCOUNTS=false
 ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
 RUN npm run build
 

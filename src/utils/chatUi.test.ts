@@ -13,9 +13,11 @@ it('shares preloaded styles and retries only the failed stylesheet before render
   prefetchChatUi()
   expect(links()).toHaveLength(2)
   const [first, second] = links()
+  // 只等待本次样式加载的结果，避免依赖其他异步模块的加载时机。
+  const initial = withChatUiStyles(async () => 'chat')
   first!.dispatchEvent(new Event('load'))
   second!.dispatchEvent(new Event('error'))
-  await vi.dynamicImportSettled()
+  await expect(initial).rejects.toThrow('问答样式加载失败')
   expect(links()).toEqual([first])
 
   const render = vi.fn()
