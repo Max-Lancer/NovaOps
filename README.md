@@ -120,6 +120,36 @@ docker compose up -d
 
 端口、密钥与 SiliconFlow Key 均通过 `.env` 配置，所有发布端口默认只绑定 `127.0.0.1`；`docker compose down -v` 可清空数据重新初始化。
 
+### 前端容器：构建、启动、校验与回滚
+
+前端镜像由根目录的 `Dockerfile` 构建。Nginx 托管静态资源，将前端路由回退到 `index.html`，并将 `/api/` 转发给同一 Compose 网络中的后端。登录页默认隐藏演示账号及密码。仅在隔离演示环境中使用 `docker compose build --build-arg VITE_SHOW_DEMO_ACCOUNTS=true frontend` 替换下方构建命令。本地开发可在 `.env.local` 中设置 `VITE_SHOW_DEMO_ACCOUNTS=true` 后重启 Vite。此开关只控制提示，部署到其他环境前仍需更改预置账号密码。
+
+已准备好 `.env` 且后端服务健康时，可以单独更新前端。若需快速回滚，在构建前用 `docker image tag novaops-frontend:local novaops-frontend:previous` 保留当前可用镜像。
+
+```bash
+docker compose build frontend
+docker compose up -d --no-deps frontend
+node tests/check-deployment.mjs http://127.0.0.1:8088
+```
+
+检查脚本使用 Node.js 22，无需登录。若调整了 `WEB_HOST_PORT`，请替换命令中的端口。任一检查失败时进程会返回非零退出码。
+
+- `/index.html`、`/login`、工作台和工单详情深层链接应返回相同的 HTML，包含 `Cache-Control: no-store`。
+- 从入口页提取的带哈希 JS 和 CSS 应能下载，类型正确，缓存时间为 30 天且带有 `immutable`。
+- `GET /api/health` 应返回 JSON，`status` 为 `UP`。该检查只验证后端存活和代理转发。
+
+SSE 需要单独验证。使用具备诊断权限的账号打开测试工单，点击“AI 辅助诊断”和“开始诊断”。在浏览器网络面板查看任务的 `POST /api/agent/tasks/{id}/stream`，确认响应类型为 `text/event-stream`，且 `X-Accel-Buffering` 为 `no`。选择包含耗时检索的任务，核对流结束前已收到多批事件。仅检查响应头无法判断事件何时到达。
+
+若知识库有相关资料且模型提议写入备注，刷新页面应恢复同一待确认任务。拒绝后检查工单没有新增备注。批准路径请使用独立测试工单，检查新增备注与预览一致。
+
+若已保留旧镜像，按以下步骤只回滚前端。没有旧镜像时，从上一可用版本重新构建前端，再执行重建和校验命令。
+
+```bash
+docker image tag novaops-frontend:previous novaops-frontend:local
+docker compose up -d --no-deps --no-build --force-recreate frontend
+node tests/check-deployment.mjs http://127.0.0.1:8088
+```
+
 ### 方式三：手动运行完整服务
 
 #### 1. 初始化数据库

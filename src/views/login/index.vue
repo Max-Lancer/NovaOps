@@ -5,22 +5,42 @@ import { message } from 'ant-design-vue'
 import { useAuthStore } from '@/store/auth'
 import type { LoginRequestDto } from '@/types/auth'
 
+const demo = import.meta.env.VITE_SHOW_DEMO_ACCOUNTS === 'true'
+  ? { accounts: ['admin', 'staff', 'guest'], password: '123456' }
+  : null
+
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const submitting = ref(false)
+const loginError = ref('')
 const formState = reactive<LoginRequestDto>({ username: '', password: '' })
 
+const resolveLoginError = (error: unknown) => {
+  if (typeof error === 'object' && error !== null) {
+    const payload = error as { response?: { data?: { message?: unknown } }; message?: unknown }
+    for (const detail of [payload.response?.data?.message, payload.message]) {
+      if (typeof detail === 'string' && detail.trim()) return detail.trim()
+    }
+  }
+  return '登录失败，请检查账号或密码'
+}
+
 const handleLogin = async () => {
+  if (submitting.value) return
   try {
     submitting.value = true
+    loginError.value = ''
     await authStore.login(formState)
     message.success('登录成功')
     // redirect 只接受站内路径：必须以单个 / 开头，防止外部 URL 借 query 注入跳转
     const redirect = String(route.query.redirect || '')
     const target = redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/home'
     await router.replace(target)
-  } catch { /* 请求层统一提示 */ } finally { submitting.value = false }
+  } catch (error) {
+    // 请求层已 toast，页面只保留可见失败提示，避免再弹一次
+    loginError.value = resolveLoginError(error)
+  } finally { submitting.value = false }
 }
 </script>
 
@@ -41,6 +61,11 @@ const handleLogin = async () => {
       <div class="mobile-brand">NovaOps</div>
       <a-card class="login-card" :bordered="false">
         <header class="login-heading"><span class="eyebrow">WELCOME BACK</span><h2>登录 NovaOps</h2><p>使用您的企业账号继续</p></header>
+        <aside v-if="demo" class="login-demo" aria-label="演示账号">
+          <p>演示账号：<code>{{ demo.accounts.join('、') }}</code></p>
+          <p>演示密码：<code>{{ demo.password }}</code></p>
+        </aside>
+        <a-alert v-if="loginError" class="login-alert" type="error" show-icon :message="loginError" />
         <a-form layout="vertical" :model="formState" @finish="handleLogin">
           <a-form-item label="账号" name="username" :rules="[{ required: true, message: '请输入账号' }]">
             <a-input v-model:value="formState.username" placeholder="请输入账号" />
@@ -68,6 +93,9 @@ const handleLogin = async () => {
 .brand-metrics span { display: grid; gap: 3px; }.brand-metrics strong { color: #fff; font-size: 18px; }
 .form-panel { display: grid; place-items: center; padding: 48px clamp(28px,5vw,72px); background: var(--nova-surface); }
 .mobile-brand { display: none; }.login-card { width: min(430px,100%); background: transparent; box-shadow: none; }
-.login-heading { margin-bottom: 28px; }.login-heading h2 { margin: 8px 0 5px; color: var(--nova-text); font-size: 30px; }.login-heading p { margin: 0; color: var(--nova-text-secondary); }.login-alert { margin-bottom: 20px; }.login-footer { margin-top: 16px; text-align: center; color: var(--nova-text-secondary); }.login-footer a { color: var(--nova-primary); }
+.login-heading { margin-bottom: 20px; }.login-heading h2 { margin: 8px 0 5px; color: var(--nova-text); font-size: 30px; }.login-heading p { margin: 0; color: var(--nova-text-secondary); }
+.login-demo { margin-bottom: 20px; padding: 12px 14px; border: 1px solid var(--nova-border); border-radius: 10px; background: var(--nova-fill); color: var(--nova-text-secondary); font-size: 13px; line-height: 1.6; }
+.login-demo p { margin: 0; }.login-demo code { color: var(--nova-text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.login-alert { margin-bottom: 20px; }.login-footer { margin-top: 16px; text-align: center; color: var(--nova-text-secondary); }.login-footer a { color: var(--nova-primary); }
 @media (max-width: 900px) { .login-page { grid-template-columns: 1fr; }.brand-panel { display: none; }.form-panel { min-height: 100vh; padding: 28px 20px; align-content: center; }.mobile-brand { display: block; margin-bottom: 16px; color: var(--nova-primary); font-size: 24px; font-weight: 800; } }
 </style>
