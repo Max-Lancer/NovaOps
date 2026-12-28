@@ -744,13 +744,21 @@ onMounted(() => {
 }
 
 .tone-success {
-  color: var(--nova-success);
+  color: #166534;
   background: color-mix(in srgb, var(--nova-success) 14%, transparent);
 }
 
 .tone-warning {
-  color: var(--nova-warning);
+  color: #92400e;
   background: color-mix(in srgb, var(--nova-warning) 16%, transparent);
+}
+
+:global(:root[data-theme='dark']) .tone-success {
+  color: #86efac;
+}
+
+:global(:root[data-theme='dark']) .tone-warning {
+  color: #fcd34d;
 }
 
 .tone-danger {
