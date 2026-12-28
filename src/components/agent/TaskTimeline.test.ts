@@ -22,6 +22,20 @@ const render = () => mount(TaskTimeline, {
 describe('任务执行步骤', () => {
   afterEach(() => vi.useRealTimers())
 
+  it('定位失败步骤时暂停回放并在多个失败之间循环', async () => {
+    vi.useFakeTimers()
+    const wrapper = render()
+    await wrapper.setProps({ steps: [{ ...steps[0]!, status: 'FAILED' }, ...steps.slice(1)] })
+    await wrapper.get('.play').trigger('click')
+    await wrapper.get('.locate').trigger('click')
+    expect(wrapper.get('.detail').text()).toContain('第 3 步')
+    expect(wrapper.text()).not.toContain('secret-value')
+    expect(vi.getTimerCount()).toBe(0)
+    await wrapper.get('.locate').trigger('click')
+    expect(wrapper.get('.detail').text()).toContain('第 1 步')
+    wrapper.unmount()
+  })
+
   it('按记录逐步播放，支持暂停、定位、自动停止及从头回放', async () => {
     vi.useFakeTimers()
     const wrapper = render()

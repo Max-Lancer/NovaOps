@@ -3,18 +3,23 @@ import { computed, defineAsyncComponent, onActivated, onBeforeUnmount, onDeactiv
 import { message } from 'ant-design-vue'
 import {
   createTaskApi,
+  getTaskApi,
   getTaskAuditsApi,
   listTasksApi,
 } from '@/api/agentTask'
-import type { AgentTaskAuditDto, AgentTaskDto, AgentTaskStepDto, AgentTaskDetail } from '@/api/agentTask'
+import type { AgentTaskAuditDto, AgentTaskDto, AgentTaskDetail } from '@/api/agentTask'
 import type { TaskStepView } from '@/components/agent/TaskTimeline.vue'
+import { getAuthSessionVersion } from '@/utils/request/token'
+import { useAuthStore } from '@/store/auth'
 import { observeTask } from './taskSync'
 import TaskRecovery from '@/components/agent/TaskRecovery.vue'
 import TaskTimeline from '@/components/agent/TaskTimeline.vue'
 import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
-import { parseStepObservation, stepSpanText } from '@/utils/taskStep'
-import { reviewMessage, taskDetailStatus, taskPhase, taskStatusColor, taskStatusLabel } from './taskStatus'
+import { stepSpanText } from '@/utils/taskStep'
+import { canReject, executionSteps, needsWriteCheck, pendingDecision, reviewMessage, taskDetailError, taskDetailStatus, taskPhase, taskReport, taskStatusColor, taskStatusLabel } from './taskStatus'
 
+const auth = useAuthStore()
+const canAccess = computed(() => auth.permissions.includes('agent:task'))
 const evidencePanel = ref<InstanceType<typeof TaskEvidencePanel> | null>(null)
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
 
@@ -33,6 +38,7 @@ const planAt = ref<number | undefined>()
 const resultAt = ref<number | undefined>()
 
 const snapshot = ref<AgentTaskDetail>()
+const pending = computed(() => snapshot.value && pendingDecision(snapshot.value))
 let tracking: ReturnType<typeof observeTask> | undefined
 let selection = 0
 let listRequest = 0
@@ -52,20 +58,6 @@ const filteredTasks = computed(() =>
 
 const formatTime = (value: string | null) =>
   value ? value.replace('T', ' ').slice(0, 19) : '—'
-
-const toStepView = (step: AgentTaskStepDto, index: number): TaskStepView => {
-  const parsed = parseStepObservation(step.observationJson)
-  return {
-    id: step.id,
-    revision: step.revision,
-    seq: step.seq ?? index + 1,
-    tool: step.toolName || '',
-    title: step.toolName || step.kind,
-    status: step.status,
-    observation: parsed.observation,
-    at: parsed.at,
-  }
-}
 
 const ACTIVE_LIST_STATUSES = ['CREATED', 'RUNNING', 'AWAITING_CONFIRM']
 const listHasActiveTask = () => tasks.value.some(item => ACTIVE_LIST_STATUSES.includes(item.status))
@@ -113,6 +105,7 @@ const track = (id: string, live = false) => {
     legacy: live ? onStreamEvent : undefined,
     snapshot: detail => {
       if (request !== selection) return
+      if (snapshot.value?.task.id === id && (snapshot.value.task.eventVersion ?? 0) > (detail.task.eventVersion ?? 0)) return
       snapshot.value = detail
       const status = taskDetailStatus(detail)
       const task = { ...detail.task, status }
@@ -120,9 +113,9 @@ const track = (id: string, live = false) => {
       const index = tasks.value.findIndex(item => item.id === id)
       if (index >= 0) tasks.value.splice(index, 1, task)
       else tasks.value.unshift(task)
-      result.value = task.resultText || ''
-      errorText.value = detail.pendingConfirmationError || task.errorText || ''
-      executed.value = detail.steps.filter(step => step.kind === 'tool' || step.kind === 'summary').map(toStepView)
+      result.value = taskReport(detail)
+      errorText.value = taskDetailError(detail)
+      executed.value = executionSteps(detail)
       const version = task.eventVersion ?? detail.steps.length
       if (version !== auditVersion) {
         auditVersion = version
@@ -137,6 +130,7 @@ const track = (id: string, live = false) => {
     failed: (_error, permanent) => {
       if (permanent) {
         selection++
+        listRequest++
         tracking = undefined
         snapshot.value = undefined
         result.value = ''
@@ -219,16 +213,35 @@ const onStreamEvent = (event: string, data: Record<string, unknown>) => {
   }
 }
 
+const canRerun = (task: AgentTaskDto) => canAccess.value && task.status === 'FAILED'
+  && !(snapshot.value?.task.id === task.id && needsWriteCheck(snapshot.value))
+
 const rerun = async (task: AgentTaskDto) => {
-  if (rerunning.value || task.status !== 'FAILED') return
+  if (rerunning.value || !canRerun(task)) return
+  const session = getAuthSessionVersion()
   rerunning.value = true
   const previousId = selectedId.value
   tracking?.stop()
   tracking = undefined
   const request = ++selection
+  const stillSelected = () => {
+    if (request !== selection) return false
+    if (session === getAuthSessionVersion() && canAccess.value) return true
+    rerunning.value = false
+    return false
+  }
   try {
-    const { taskId: id } = await createTaskApi(task.goal)
-    if (request !== selection) return
+    const detail = await getTaskApi(task.id)
+    if (!stillSelected()) return
+    if (detail.task.id !== task.id || (detail.task.eventVersion ?? 0) < (task.eventVersion ?? 0)
+      || taskDetailStatus(detail) !== 'FAILED' || needsWriteCheck(detail)) {
+      rerunning.value = false
+      message.warning('请先核对最新任务详情和工单记录。')
+      selectTask(task.id)
+      return
+    }
+    const { taskId: id } = await createTaskApi(detail.task.goal)
+    if (!stillSelected()) return
     snapshot.value = undefined
     planAt.value = resultAt.value = undefined
     result.value = ''
@@ -238,7 +251,7 @@ const rerun = async (task: AgentTaskDto) => {
     detailTask.value = { id, goal: task.goal, status: 'RUNNING', createdAt: '', updatedAt: '' }
     track(id, true)
   } catch (caught) {
-    if (request !== selection) return
+    if (!stillSelected()) return
     rerunning.value = false
     if (selectedId.value === previousId && previousId) track(previousId)
     if ((caught as Error).name !== 'AbortError') {
@@ -297,8 +310,8 @@ onBeforeUnmount(pause)
                   <a-tag :color="taskStatusColor(taskPhase(item))">{{ taskStatusLabel(taskPhase(item)) }}</a-tag>
                   <span class="task-time">{{ formatTime(item.createdAt) }}</span>
                 </div>
-                <div v-if="item.status === 'FAILED'" class="task-rerun">
-                  <a-button size="small" :loading="rerunning" @click.stop="rerun(item)">重跑</a-button>
+                <div v-if="canRerun(item)" class="task-rerun">
+                  <a-button size="small" :loading="rerunning" @click.stop="rerun(item)">重跑任务</a-button>
                 </div>
               </a-list-item>
             </template>
@@ -309,9 +322,14 @@ onBeforeUnmount(pause)
       <div class="tasks-main">
         <a-empty v-if="!detailTask" description="从左侧选择一个任务查看详情" />
         <template v-else>
-          <TaskRecovery v-if="snapshot" :detail="snapshot" />
+          <TaskRecovery
+            v-if="snapshot && canAccess"
+            :detail="snapshot"
+            :recheck="() => tracking?.recheck()"
+            @evidence="evidencePanel?.showEvidence()"
+          />
           <a
-            v-if="detailTask.status === 'AWAITING_CONFIRM'"
+            v-if="pending && canReject(pending.tool, auth.permissions)"
             class="confirm-link"
             :href="'/agent/console?taskId=' + encodeURIComponent(detailTask.id)"
           >前往工作台确认</a>
@@ -332,11 +350,11 @@ onBeforeUnmount(pause)
               :evidence="evidencePanel?.references"
             />
           </a-card>
-          <a-card v-if="result" class="tasks-card" :bordered="false" title="任务报告">
+          <a-card v-if="result" class="task-report tasks-card" :bordered="false" title="任务报告">
             <div v-if="totalDuration" class="report-meta">{{ planAt != null && resultAt != null ? '总耗时' : '步骤跨度' }} {{ totalDuration }}</div>
             <Preview editor-id="agent-tasks-result" :model-value="result" />
           </a-card>
-          <TaskEvidencePanel ref="evidencePanel" :key="selectedId" :task-id="selectedId" />
+          <TaskEvidencePanel v-if="canAccess" ref="evidencePanel" :key="selectedId" :task-id="selectedId" />
           <a-card v-if="audits.length" class="tasks-card" :bordered="false" title="审计明细">
             <a-collapse ghost>
               <a-collapse-panel v-for="audit in audits" :key="audit.id" :header="audit.toolName || '未知工具'">

@@ -126,6 +126,24 @@ describe('Agent workspace', () => {
     await flushPromises()
   })
 
+  it('keeps terminal rechecks available after returning from the task center', async () => {
+    const task = { id: 'finished', status: 'DONE', goal: '查询工单', eventVersion: 8 }
+    const detailPath = '/agent/tasks/finished'
+    vi.mocked(request.get).mockImplementation(async path => path === detailPath ? { task, steps: [] } : [])
+    const { wrapper, router } = await mountWorkspace(['agent:task'], '/agent/console?taskId=finished')
+    const reads = () => vi.mocked(request.get).mock.calls.filter(([path]) => path === detailPath).length
+    expect(reads()).toBe(1)
+    await router.push('/agent/tasks')
+    await flushPromises()
+    await router.push('/agent/console')
+    await flushPromises()
+    const recheck = wrapper.findAll('.recovery button').find(button => button.text() === '重新查询详情')!
+    await recheck.trigger('click')
+    await flushPromises()
+    expect(reads()).toBe(2)
+    expect(request.post).not.toHaveBeenCalled()
+  })
+
   it('keeps both SSE streams alive across tabs and only confirms from the workbench', async () => {
     const chat = startStream()
     const task = startStream()
@@ -137,7 +155,7 @@ describe('Agent workspace', () => {
       .mockResolvedValueOnce({ taskId: 'task-1' })
       .mockResolvedValueOnce({ taskId: 'task-1', approved: true })
 
-    const { wrapper, router } = await mountWorkspace(['agent:chat', 'agent:task'])
+    const { wrapper, router } = await mountWorkspace(['agent:chat', 'agent:task', 'ticket:comment'])
     const selectTab = async (label: string, path: string) => {
       const tab = wrapper.findAll('.workspace-tabs [role="tab"]').find((item) => item.text().includes(label))
       await tab!.trigger('click')

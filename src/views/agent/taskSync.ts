@@ -16,6 +16,7 @@ interface Options {
 export function observeTask(id: string, options: Options) {
   const auth = getAuthSessionVersion()
   let stopped = false
+  let settled = false
   let version = -1
   let epoch = -1
   let stream: AbortController | undefined
@@ -28,26 +29,29 @@ export function observeTask(id: string, options: Options) {
   let legacy = Boolean(options.legacy)
 
   const stop = () => {
+    settled = false
     stopped = true
     clearTimeout(timer)
     clearTimeout(reconnect)
     stream?.abort()
+    stream = undefined
   }
-  const current = () => {
+  const current = (terminalCheck = false) => {
     if (auth !== getAuthSessionVersion()) stop()
-    return !stopped
+    return terminalCheck ? settled : !stopped
   }
-  const done = () => {
+  const done = (terminal = false) => {
     stop()
+    settled = terminal
     options.done()
   }
   const poll = (ms: number) => {
     clearTimeout(timer)
-    if (current()) timer = setTimeout(refresh, ms)
+    if (current()) timer = setTimeout(() => void refresh(), ms)
   }
 
-  async function refresh() {
-    if (!current()) return
+  async function refresh(terminalCheck = false): Promise<void | false> {
+    if (!current(terminalCheck)) return
     if (reading) {
       dirty = true
       return
@@ -56,10 +60,13 @@ export function observeTask(id: string, options: Options) {
     clearTimeout(timer)
     try {
       const detail = await getTaskApi(id)
-      if (!current()) return
+      if (!current(terminalCheck)) return
       if (detail.task.id !== id) throw new Error('任务详情不匹配')
       legacy = false
       const nextVersion = detail.task.eventVersion ?? 0
+      const active = ['CREATED', 'RUNNING', 'AWAITING_CONFIRM'].includes(taskDetailStatus(detail))
+      // 终态补查只刷新已结束的详情，不能恢复轮询、订阅或确认入口。
+      if (terminalCheck && (nextVersion < version || active)) return false
       if (nextVersion >= version) {
         version = nextVersion
         // Same version can cross a retry deadline without a database write.
@@ -68,19 +75,20 @@ export function observeTask(id: string, options: Options) {
         const timeline = [...new Map((detail.timeline || []).map(item => [item.version, item])).values()]
           .sort((a, b) => a.version - b.version)
         options.snapshot({ ...detail, steps, timeline })
-        if (!['CREATED', 'RUNNING', 'AWAITING_CONFIRM'].includes(taskDetailStatus(detail))) {
-          done()
+        if (!active) {
+          if (!terminalCheck) done(true)
           return
         }
       }
       if (first && detail.task.eventVersion != null) void connect()
       poll(stream ? 4000 : 1500)
     } catch (error) {
-      if (!current()) return
+      if (!current(terminalCheck)) return
       const failure = error as { code?: number; response?: { status?: number } }
       const code = failure?.response?.status ?? failure?.code
       const permanent = code === 401 || code === 403 || code === 404
       if (permanent) done()
+      else if (terminalCheck) return false
       options.failed(error, permanent)
       if (!permanent) poll(3000)
     } finally {
@@ -133,5 +141,10 @@ export function observeTask(id: string, options: Options) {
   } else {
     void refresh()
   }
-  return { stop, refresh }
+  // 终态可以手动重查，保留已知版本。切换任务、撤权或退出后不能恢复旧订阅。
+  const recheck = () => {
+    if (reading) return
+    return refresh(settled)
+  }
+  return { stop, refresh, recheck, get settled() { return settled } }
 }
