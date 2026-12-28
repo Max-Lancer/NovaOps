@@ -5,6 +5,7 @@ drop table if exists biz_ticket_attachment;
 drop table if exists kb_upload_chunk;
 drop table if exists kb_upload_session;
 drop table if exists kb_chunk;
+drop table if exists biz_ticket_retrospective;
 drop table if exists kb_document;
 drop table if exists agent_audit_log;
 drop table if exists agent_tool_execution;
@@ -337,6 +338,21 @@ create table biz_ticket_timeline (
   created_at datetime not null,
   index idx_ticket_timeline_ticket (ticket_id, created_at desc),
   constraint fk_ticket_timeline_operator foreign key (operator_id) references sys_user (id)
+);
+
+create table if not exists biz_ticket_retrospective (
+  ticket_id varchar(64) primary key,
+  version int not null,
+  summary text not null,
+  resolution text not null,
+  follow_up text not null,
+  source_json text not null,
+  edited_by varchar(64) not null,
+  reviewed_by varchar(64) null,
+  document_id varchar(64) null unique,
+  updated_at datetime(3) not null,
+  constraint fk_retrospective_ticket foreign key (ticket_id) references biz_ticket(id),
+  constraint fk_retrospective_document foreign key (document_id) references kb_document(id)
 );
 
 create table biz_ticket_asset_rel (

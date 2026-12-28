@@ -39,15 +39,14 @@ public class KbIngestionService {
 
   @Async
   public void process(KbDocumentRecord source) {
-    // 载入既有分块：重试/替换时按内容身份复用既有向量，只对变化的分块重新 embedding
-    Map<String, KbChunkRecord> existing = new LinkedHashMap<>();
-    for (KbChunkRecord record : mapper.listChunks(source.getId())) {
-      existing.putIfAbsent(record.getVectorId(), record);
-    }
-
     Set<String> created = new HashSet<>();
     boolean chunksCommitted = false;
     try (InputStream input = Files.newInputStream(Path.of(source.getStoragePath()))) {
+      // 分块读取也可能失败，须与解析错误一样回写可重试状态。
+      Map<String, KbChunkRecord> existing = new LinkedHashMap<>();
+      for (KbChunkRecord record : mapper.listChunks(source.getId())) {
+        existing.putIfAbsent(record.getVectorId(), record);
+      }
       StructuredTextParser.Result parsed = "md".equals(source.getFileType()) ? parseMarkdown(input) : parseWithTika(input);
       List<String> chunks = chunker.split(parsed.blocks(), parsed.plainText());
       if (chunks.isEmpty()) {

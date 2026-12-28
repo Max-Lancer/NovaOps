@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import dayjs from 'dayjs'
+import SimilarTickets from '@/components/ticket/SimilarTickets.vue'
+import TicketRetrospective from '@/components/ticket/TicketRetrospective.vue'
 import TicketConversation from '@/components/ticket/TicketConversation.vue'
 import { message } from 'ant-design-vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -366,6 +368,12 @@ onMounted(() => {
         </a-descriptions-item>
         <a-descriptions-item label="描述" :span="2">{{ detail?.description }}</a-descriptions-item>
       </a-descriptions>
+      <SimilarTickets
+        v-if="detail && detail.id === ticketId && authStore.user?.id &&
+          !lacksPermission('ticket:view') && !lacksPermission('agent:task') && !lacksPermission('kb:view')"
+        :key="JSON.stringify([ticketId, authStore.user.id, detail.title])"
+        :ticket-id="ticketId"
+      />
     </a-card>
 
     <TicketConversation
@@ -395,7 +403,13 @@ onMounted(() => {
       </div>
 
       <div class="panel-slot">
-      <a-card class="panel-card" title="状态操作" :bordered="false">
+      <TicketRetrospective
+        v-if="detail?.status === 'done' && detail.id === ticketId && authStore.user?.id &&
+          !lacksPermission('ticket:view') && !lacksPermission('agent:task')"
+        :key="JSON.stringify([ticketId, authStore.user.id, detail.updatedAt])"
+        :ticket-id="ticketId"
+      />
+      <a-card v-else class="panel-card" title="状态操作" :bordered="false">
         <a-form layout="vertical">
           <a-form-item label="指派 / 转派给">
             <a-select
