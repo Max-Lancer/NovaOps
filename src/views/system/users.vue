@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Modal, message, type TablePaginationConfig, type TableProps } from 'ant-design-vue'
+import { Modal, message, Table as ATable, type TablePaginationConfig, type TableProps } from 'ant-design-vue'
 import { getRolesApi, getUsersApi, getPermissionCatalogApi, createRoleApi, updateRoleApi, deleteRoleApi, resetUserPasswordApi, updateUserRoleApi, updateUserStatusApi } from '@/api/auth'
 import type { RoleDto, UserListItemDto, PermissionOption } from '@/types/auth'
 

@@ -2,7 +2,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import type { Dayjs } from 'dayjs'
 import dayjs from 'dayjs'
-import type { TablePaginationConfig, TableProps } from 'ant-design-vue'
+import { RangePicker as ARangePicker, Table as ATable, type TablePaginationConfig, type TableProps } from 'ant-design-vue'
 import { getSystemLogsApi } from '@/api/system'
 import type { AccessLogDto } from '@/types/system'
 
@@ -18,7 +18,7 @@ const filters = reactive({
   keyword: '',
   method: undefined as string | undefined,
   resultCode: undefined as number | undefined,
-  dateRange: null as [Dayjs, Dayjs] | null,
+  dateRange: undefined as [Dayjs, Dayjs] | undefined,
 })
 
 const resultCodeOptions = [

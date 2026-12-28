@@ -76,6 +76,31 @@ describe('useChatScroll', () => {
     expect(scrollApi.following.value).toBe(true)
   })
 
+  it('keeps following when virtual rows grow faster than the scroll offset', async () => {
+    const { viewport, scrollApi } = await mountScroll()
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => 1152 })
+    viewport.scrollTop = 670
+    viewport.dispatchEvent(new Event('scroll'))
+    expect(scrollApi.following.value).toBe(true)
+    FakeResizeObserver.instances[0]!.trigger()
+    expect(viewport.scrollTop).toBe(952)
+  })
+
+  it('honors an upward scroll before the resize callback and waits for the reader to return', async () => {
+    const { viewport, scrollApi } = await mountScroll()
+    viewport.scrollTop = 350
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => 1152 })
+    FakeResizeObserver.instances[0]!.trigger()
+    expect(viewport.scrollTop).toBe(350)
+    expect(scrollApi.following.value).toBe(false)
+    viewport.scrollTop = 550
+    viewport.dispatchEvent(new Event('scroll'))
+    expect(scrollApi.following.value).toBe(false)
+    viewport.scrollTop = 940
+    viewport.dispatchEvent(new Event('scroll'))
+    expect(scrollApi.following.value).toBe(true)
+  })
+
   it('does not steal scroll after the reader moves up', async () => {
     const { viewport, scrollApi } = await mountScroll()
     viewport.scrollTop = 240
