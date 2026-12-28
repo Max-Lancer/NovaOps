@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TableProps } from 'ant-design-vue'
+import { Table as ATable, type TableProps } from 'ant-design-vue'
 
 type RowData = Record<string, unknown>
 

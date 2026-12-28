@@ -2,7 +2,7 @@
 import { computed, h, onMounted, reactive, ref, watch } from 'vue'
 import type { Dayjs } from 'dayjs'
 import dayjs from 'dayjs'
-import { message, Modal } from 'ant-design-vue'
+import { message, Modal, RangePicker as ARangePicker } from 'ant-design-vue'
 import type { CheckboxOptionType, TableProps } from 'ant-design-vue'
 import { DownOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -44,14 +44,14 @@ const searchForm = reactive<{
   status?: TicketStatus
   priority?: TicketPriority
   keyword: string
-  dateRange: [Dayjs, Dayjs] | null
+  dateRange: [Dayjs, Dayjs] | undefined
   deadline?: TicketListQueryDto['deadline']
   deadlineAsOf?: string
 }>({
   status: undefined,
   priority: undefined,
   keyword: '',
-  dateRange: null,
+  dateRange: undefined,
 })
 
 const createModalVisible = ref(false)
@@ -226,7 +226,7 @@ const syncFromRoute = () => {
   searchForm.keyword = queryText('keyword') ?? ''
   searchForm.deadline = deadline === 'due-soon' || deadline === 'overdue' ? deadline : undefined
   searchForm.deadlineAsOf = searchForm.deadline ? queryText('deadlineAsOf') : undefined
-  searchForm.dateRange = start && end && dayjs(start).isValid() && dayjs(end).isValid() ? [dayjs(start), dayjs(end)] : null
+  searchForm.dateRange = start && end && dayjs(start).isValid() && dayjs(end).isValid() ? [dayjs(start), dayjs(end)] : undefined
   page.value = positive(queryText('page'), 1)
   pageSize.value = Math.min(positive(queryText('pageSize'), 10), 100)
 }
@@ -263,7 +263,7 @@ const resetFilters = async () => {
   searchForm.status = undefined
   searchForm.priority = undefined
   searchForm.keyword = ''
-  searchForm.dateRange = null
+  searchForm.dateRange = undefined
   searchForm.deadline = undefined
   searchForm.deadlineAsOf = undefined
   page.value = 1

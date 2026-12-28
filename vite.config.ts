@@ -25,9 +25,7 @@ export default defineConfig({
           if (id.includes('echarts')) {
             return 'echarts'
           }
-          if (id.includes('ant-design-vue') || id.includes('@ant-design')) {
-            return 'antdv'
-          }
+          // 表格和日期选择器由使用它们的路由引入，避免将整套组件预加载到登录页。
           if (id.includes('axios') || id.includes('pinia') || id.includes('vue-router')) {
             return 'core-vendors'
           }

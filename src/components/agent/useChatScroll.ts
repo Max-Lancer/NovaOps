@@ -32,8 +32,11 @@ export const useChatScroll = () => {
     const distance = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop
     const onScroll = () => {
       if (!viewport.clientHeight || lastTop === viewport.scrollTop) return
+      // 虚拟行重测时，列表高度可能比向下滚动的距离增长得更快。
+      // 已经在跟随时只因上翻而退出，手动阅读时仍需接近底部才能恢复。
+      const movedUp = viewport.scrollTop < lastTop
       lastTop = viewport.scrollTop
-      following.value = distance() <= NEAR_BOTTOM
+      if (movedUp || !following.value) following.value = distance() <= NEAR_BOTTOM
     }
     const observer = new ResizeObserver(() => {
       if (!managed.value || !active.value || bubbleListRef.value !== list || !viewport.clientHeight) return

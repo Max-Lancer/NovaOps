@@ -9,6 +9,7 @@ import KbList from './list.vue'
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
 vi.mock('@/utils/request', () => ({ default: { get, post } }))
 vi.mock('ant-design-vue', async () => ({
+  Table: (await import('ant-design-vue/es/table')).default,
   Upload: (await import('ant-design-vue/es/upload')).default,
   message: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
 }))

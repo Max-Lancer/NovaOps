@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue'
-import { Modal, Upload, message, type TablePaginationConfig, type TableProps, type UploadProps } from 'ant-design-vue'
+import { Modal, Upload, Table as ATable, message, type TablePaginationConfig, type TableProps, type UploadProps } from 'ant-design-vue'
 import dayjs from 'dayjs'
 import { deleteKbDocumentApi, getKbDocumentChunksApi, getKbDocumentsApi, retryKbDocumentApi, updateKbDocumentTitleApi } from '@/api/kb'
 import { KbUploadError, uploadFileResumable } from '@/utils/kbUpload'
