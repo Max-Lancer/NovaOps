@@ -32,6 +32,12 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Install Chromium headless shell
+        run: node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
+
+      - name: Browser regression against built app with fixture APIs
+        run: npm run test:e2e
+
   backend:
     name: backend
     runs-on: ubuntu-latest
