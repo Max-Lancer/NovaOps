@@ -84,6 +84,25 @@ describe('useChatScroll', () => {
     expect(scrollApi.following.value).toBe(true)
   })
 
+  it('retargets the virtual list after the reader scrolls back down', async () => {
+    const { viewport, scrollApi } = await mountScroll()
+    const scrollToIndex = vi.fn()
+    scrollApi.bubbleListRef.value!.virtualizerRef = {
+      findItemIndex: offset => Math.floor(offset / 50),
+      getItemOffset: index => index * 50,
+      scrollToIndex,
+    }
+    viewport.scrollTop = 240
+    viewport.dispatchEvent(new Event('scroll'))
+    viewport.scrollTop = 360
+    viewport.dispatchEvent(new Event('scroll'))
+    expect(scrollToIndex.mock.calls).toEqual([
+      [4, { align: 'start', offset: 40 }],
+      [7, { align: 'start', offset: 10 }],
+    ])
+    expect(scrollApi.following.value).toBe(false)
+  })
+
   it('keeps following while the reader stays near the bottom', async () => {
     const { viewport, scrollApi } = await mountScroll()
     expect(scrollApi.managed.value).toBe(true)

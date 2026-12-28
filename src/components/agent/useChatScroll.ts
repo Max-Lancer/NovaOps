@@ -34,16 +34,24 @@ export const useChatScroll = () => {
     if (!viewport) return
     managed.value = true
     let lastTop = viewport.scrollTop
+    let anchored = false
     const distance = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop
+    const anchorVisibleRow = () => {
+      const virtualizer = list.virtualizerRef
+      if (!virtualizer || !viewport.clientHeight) return
+      const top = Math.max(0, viewport.scrollTop)
+      const index = virtualizer.findItemIndex(top)
+      if (index < 0) return
+      virtualizer.scrollToIndex(index, { align: 'start', offset: top - virtualizer.getItemOffset(index) })
+      anchored = true
+    }
     const onScroll = () => {
       // 首次定位可能在虚拟行重测后再次回底。上翻时改以当前首行和行内偏移为锚点。
-      const virtualizer = list.virtualizerRef
-      if (virtualizer && viewport.clientHeight && viewport.scrollTop < lastTop && distance() > NEAR_BOTTOM) {
-        const top = Math.max(0, viewport.scrollTop)
-        const index = virtualizer.findItemIndex(top)
-        if (index >= 0) {
-          virtualizer.scrollToIndex(index, { align: 'start', offset: top - virtualizer.getItemOffset(index) })
-        }
+      // 随后下翻要重新定位，否则虚拟列表会在滚动空闲后把视口拉回上一次上翻位置。
+      if (viewport.clientHeight && distance() > NEAR_BOTTOM) {
+        if (viewport.scrollTop < lastTop || (anchored && viewport.scrollTop > lastTop)) anchorVisibleRow()
+      } else {
+        anchored = false
       }
       if (!viewport.clientHeight || lastTop === viewport.scrollTop) return
       lastTop = viewport.scrollTop
