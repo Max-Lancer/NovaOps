@@ -80,6 +80,9 @@ interface ChartColors {
   secondary: string
   border: string
   primary: string
+  success: string
+  warning: string
+  violet: string
 }
 
 const readChartColors = (): ChartColors => {
@@ -89,6 +92,9 @@ const readChartColors = (): ChartColors => {
     secondary: style.getPropertyValue('--nova-text-secondary').trim(),
     border: style.getPropertyValue('--nova-border').trim(),
     primary: themeStore.primaryColor,
+    success: style.getPropertyValue('--nova-success').trim(),
+    warning: style.getPropertyValue('--nova-warning').trim(),
+    violet: style.getPropertyValue('--nova-violet').trim(),
   }
 }
 
@@ -144,7 +150,7 @@ const createTrendOption = (data: DashboardMetricsDto, colors: ChartColors): ECOp
       lineStyle: { width: 3 },
       areaStyle: { opacity: 0.08 },
       data: data.trend.closed,
-      color: '#52c41a',
+      color: colors.success,
     },
   ],
 })
@@ -200,7 +206,7 @@ const createPieOption = (data: DashboardMetricsDto, colors: ChartColors): ECOpti
             show: false,
           },
         },
-        color: [colors.primary, '#22c55e', '#f59e0b', '#8b5cf6'],
+        color: [colors.primary, colors.success, colors.warning, colors.violet],
         data: data.categories,
       },
     ],
@@ -375,7 +381,7 @@ onBeforeUnmount(() => {
         <div>
           <a-typography-title :level="3">{{ greeting }}</a-typography-title>
           <a-typography-paragraph class="sub-text">
-            {{ greeting }} · NovaOps 运维协作平台
+            工单、资产与知识库的运行概览
           </a-typography-paragraph>
         </div>
         <a-space>

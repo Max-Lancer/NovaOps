@@ -25,6 +25,13 @@
   --nova-danger: #ef4444;
   --nova-violet: #8b5cf6;
 
+  /* 品牌面板（登录页深色区） */
+  --nova-brand-deep: #101b36;
+  --nova-brand-accent: #78b4ff;
+
+  /* 等宽字体 */
+  --nova-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
   /* 间距 */
   --nova-space-1: 4px;
   --nova-space-2: 8px;

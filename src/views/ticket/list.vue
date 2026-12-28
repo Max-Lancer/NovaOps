@@ -98,11 +98,19 @@ const priorityTextMap: Record<TicketPriority, string> = {
   urgent: '紧急',
 }
 
-const priorityColorMap: Record<TicketPriority, string> = {
-  low: 'green',
-  medium: 'blue',
-  high: 'orange',
-  urgent: 'red',
+const statusToneMap: Record<TicketStatus, string> = {
+  pending: 'tone-warning',
+  claiming: 'tone-violet',
+  processing: 'tone-primary',
+  review: 'tone-violet',
+  done: 'tone-success',
+}
+
+const priorityToneMap: Record<TicketPriority, string> = {
+  low: 'tone-success',
+  medium: 'tone-primary',
+  high: 'tone-warning',
+  urgent: 'tone-danger',
 }
 
 const assigneeOptions = computed(() =>
@@ -460,77 +468,64 @@ onMounted(() => {
       @update:page-size="handlePageSizeChange"
     >
       <template #filters>
-        <a-form layout="horizontal" :label-col="{ style: { width: '70px' } }">
-          <a-row :gutter="[24, 16]">
-            <a-col :xs="24" :sm="12" :md="12" :lg="6">
-              <a-form-item label="状态" style="margin-bottom: 0;">
-                <a-select
-                  v-model:value="searchForm.status"
-                  allow-clear
-                  placeholder="请选择状态"
-                  style="width: 100%;"
-                  :options="[
-                    { label: '待处理', value: 'pending' },
-                    { label: '接单待审', value: 'claiming' },
-                    { label: '处理中', value: 'processing' },
-                    { label: '待复核', value: 'review' },
-                    { label: '已完成', value: 'done' },
-                  ]"
-                />
-              </a-form-item>
-            </a-col>
-            <a-col :xs="24" :sm="12" :md="12" :lg="6">
-              <a-form-item label="优先级" style="margin-bottom: 0;">
-                <a-select
-                  v-model:value="searchForm.priority"
-                  allow-clear
-                  placeholder="请选择优先级"
-                  style="width: 100%;"
-                  :options="[
-                    { label: '低', value: 'low' },
-                    { label: '中', value: 'medium' },
-                    { label: '高', value: 'high' },
-                    { label: '紧急', value: 'urgent' },
-                  ]"
-                />
-              </a-form-item>
-            </a-col>
-            <a-col :xs="24" :sm="12" :md="12" :lg="6">
-              <a-form-item label="关键字" style="margin-bottom: 0;">
-                <a-input
-                  v-model:value="searchForm.keyword"
-                  placeholder="搜索标题 / 描述关键字"
-                  allow-clear
-                  style="width: 100%;"
-                  @press-enter="searchTickets"
-                />
-              </a-form-item>
-            </a-col>
-            <a-col :xs="24" :sm="12" :md="12" :lg="6">
-              <a-form-item label="日期范围" style="margin-bottom: 0;">
-                <a-range-picker v-model:value="searchForm.dateRange" style="width: 100%;" />
-              </a-form-item>
-            </a-col>
-          </a-row>
-
-          <a-form-item label="到期状态">
+        <div class="filter-grid">
+          <div class="filter-field">
+            <span class="filter-label">状态</span>
+            <a-select
+              v-model:value="searchForm.status"
+              allow-clear
+              placeholder="请选择状态"
+              :options="[
+                { label: '待处理', value: 'pending' },
+                { label: '接单待审', value: 'claiming' },
+                { label: '处理中', value: 'processing' },
+                { label: '待复核', value: 'review' },
+                { label: '已完成', value: 'done' },
+              ]"
+            />
+          </div>
+          <div class="filter-field">
+            <span class="filter-label">优先级</span>
+            <a-select
+              v-model:value="searchForm.priority"
+              allow-clear
+              placeholder="请选择优先级"
+              :options="[
+                { label: '低', value: 'low' },
+                { label: '中', value: 'medium' },
+                { label: '高', value: 'high' },
+                { label: '紧急', value: 'urgent' },
+              ]"
+            />
+          </div>
+          <div class="filter-field">
+            <span class="filter-label">到期状态</span>
             <a-select
               v-model:value="searchForm.deadline"
               allow-clear
               placeholder="全部工单"
-              style="width: 180px;"
               :options="[{ label: '24 小时内到期', value: 'due-soon' }, { label: '已逾期', value: 'overdue' }]"
               @change="searchForm.deadlineAsOf = undefined"
             />
-          </a-form-item>
-
-          <div class="filter-actions-bar">
-            <a-space>
-              <a-button type="primary" @click="searchTickets">查询</a-button>
-              <a-button @click="resetFilters">重置</a-button>
-            </a-space>
           </div>
-        </a-form>
+          <div class="filter-field">
+            <span class="filter-label">关键字</span>
+            <a-input
+              v-model:value="searchForm.keyword"
+              placeholder="搜索标题 / 描述关键字"
+              allow-clear
+              @press-enter="searchTickets"
+            />
+          </div>
+          <div class="filter-field">
+            <span class="filter-label">日期范围</span>
+            <a-range-picker v-model:value="searchForm.dateRange" />
+          </div>
+          <div class="filter-actions">
+            <a-button type="primary" @click="searchTickets">查询</a-button>
+            <a-button @click="resetFilters">重置</a-button>
+          </div>
+        </div>
       </template>
 
       <template #actions>
@@ -556,12 +551,12 @@ onMounted(() => {
           </a>
         </template>
         <template v-else-if="column.key === 'status'">
-          <a-tag color="geekblue">
+          <a-tag :bordered="false" :class="statusToneMap[(record as TicketListItemDto).status]">
             {{ statusTextMap[(record as TicketListItemDto).status] }}
           </a-tag>
         </template>
         <template v-else-if="column.key === 'priority'">
-          <a-tag :color="priorityColorMap[(record as TicketListItemDto).priority]">
+          <a-tag :bordered="false" :class="priorityToneMap[(record as TicketListItemDto).priority]">
             {{ priorityTextMap[(record as TicketListItemDto).priority] }}
           </a-tag>
         </template>
@@ -705,15 +700,74 @@ onMounted(() => {
   gap: 16px;
 }
 
-.filter-actions-bar {
+.filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 12px 16px;
+  align-items: end;
+}
+
+.filter-field {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.filter-label {
+  color: var(--nova-text-secondary);
+  font-size: var(--nova-font-xs);
+  font-weight: 500;
+}
+
+.filter-field :deep(.ant-select),
+.filter-field :deep(.ant-picker),
+.filter-field :deep(.ant-input) {
+  width: 100%;
+}
+
+.filter-actions {
+  display: flex;
+  grid-column: 1 / -1;
   justify-content: flex-end;
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--nova-border);
+  gap: 8px;
 }
 
 .ticket-link {
   color: var(--nova-primary);
+}
+
+/* 状态与优先级标签：语义色统一走 --nova-*，不再依赖 antd 预设色 */
+.tone-primary {
+  color: var(--nova-primary);
+  background: color-mix(in srgb, var(--nova-primary) 12%, transparent);
+}
+
+.tone-success {
+  color: #166534;
+  background: color-mix(in srgb, var(--nova-success) 14%, transparent);
+}
+
+.tone-warning {
+  color: #92400e;
+  background: color-mix(in srgb, var(--nova-warning) 16%, transparent);
+}
+
+:global(:root[data-theme='dark']) .tone-success {
+  color: #86efac;
+}
+
+:global(:root[data-theme='dark']) .tone-warning {
+  color: #fcd34d;
+}
+
+.tone-danger {
+  color: var(--nova-danger);
+  background: color-mix(in srgb, var(--nova-danger) 12%, transparent);
+}
+
+.tone-violet {
+  color: var(--nova-violet);
+  background: color-mix(in srgb, var(--nova-violet) 14%, transparent);
 }
 </style>
