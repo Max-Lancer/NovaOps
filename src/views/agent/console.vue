@@ -19,7 +19,7 @@ import TaskTimeline from '@/components/agent/TaskTimeline.vue'
 import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
 import type { TaskStepView } from '@/components/agent/TaskTimeline.vue'
 import { stepSpanText } from '@/utils/taskStep'
-import { canDecide, executionSteps, needsWriteCheck, pendingDecision, reviewMessage, taskDetailError, taskDetailStatus, taskPhase, taskReport, taskStatusColor, taskStatusLabel } from './taskStatus'
+import { canApprove, canReject, executionSteps, needsWriteCheck, pendingDecision, reviewMessage, taskDetailError, taskDetailStatus, taskPhase, taskReport, taskStatusColor, taskStatusLabel } from './taskStatus'
 import { getAuthSessionVersion } from '@/utils/request/token'
 
 const auth = useAuthStore()
@@ -104,7 +104,8 @@ const canSubmit = computed(() =>
     && !confirmInfo.value && snapshot.value?.task.status !== 'AWAITING_CONFIRM'
     && !(snapshot.value && needsWriteCheck(snapshot.value)),
 )
-const canConfirm = computed(() => confirmInfo.value && canDecide(confirmInfo.value.tool, auth.permissions))
+const canConfirm = computed(() => confirmInfo.value && canReject(confirmInfo.value.tool, auth.permissions))
+const canApprovePending = computed(() => confirmInfo.value && canApprove(confirmInfo.value.tool, auth.permissions))
 const confirmationOpen = computed(() => active.value && confirmVisible.value && Boolean(canConfirm.value))
 watch(() => Boolean(confirmInfo.value), (pending) => emit('pendingConfirmationChange', pending))
 
@@ -280,6 +281,7 @@ const run = async () => {
 const onConfirm = async (approved: boolean) => {
   const pending = confirmInfo.value
   if (!confirmationOpen.value || !pending || !ownsSession(pending.session) || confirmSubmitting.value) return
+  if (approved && !canApprovePending.value) return
   const id = taskId.value
   const sessionVersion = getAuthSessionVersion()
   const version = ticketVersion
@@ -293,10 +295,6 @@ const onConfirm = async (approved: boolean) => {
     if (taskId.value === id) await tracking?.refresh()
   } catch (caught) {
     if (isCurrent() && taskId.value === id) {
-      if ([401, 403, 404].includes(failureCode(caught) ?? 0)) {
-        consumed.add(pending.confirmationId)
-        if (confirmInfo.value === pending) clearConfirmation()
-      }
       message.error((caught as Error).message || '确认失败')
       await tracking?.refresh()
     }
@@ -569,7 +567,10 @@ onActivated(() => {
   if (!active.value) {
     void refreshRecent()
     active.value = true
-    if (viewingHistory.value && linkedTask.value === taskId.value) void openHistory(taskId.value, true)
+    if (viewingHistory.value && linkedTask.value === taskId.value) {
+      if (tracking?.settled) void tracking.recheck()
+      else void openHistory(taskId.value, true)
+    }
   }
 })
 onDeactivated(() => {
@@ -638,6 +639,7 @@ onBeforeUnmount(() => {
         <a-alert v-else-if="errorText" type="error" show-icon :message="errorText" class="console-block" />
 
         <a-alert v-if="confirmInfo && !canConfirm" type="warning" message="当前账号无权执行此操作。" />
+        <a-alert v-else-if="confirmInfo && !canApprovePending" type="warning" message="当前账号无权批准此操作，仍可拒绝。" />
         <TaskRecovery
           v-if="snapshot && canAccess"
           :detail="snapshot"
@@ -719,7 +721,7 @@ onBeforeUnmount(() => {
       <template #footer>
         <a-button :disabled="confirmSubmitting" @click="confirmVisible = false">稍后处理</a-button>
         <a-button danger :disabled="confirmSubmitting" @click="onConfirm(false)">拒绝</a-button>
-        <a-button type="primary" :loading="confirmSubmitting" @click="onConfirm(true)">确认执行</a-button>
+        <a-button type="primary" :disabled="!canApprovePending" :loading="confirmSubmitting" @click="onConfirm(true)">确认执行</a-button>
       </template>
       <p v-if="confirmInfo">智能体请求执行：<strong>{{ confirmInfo.title }}</strong>（{{ confirmInfo.tool }}）</p>
       <pre v-if="confirmInfo" class="preview-json">{{ JSON.stringify(confirmInfo.preview, null, 2) }}</pre>

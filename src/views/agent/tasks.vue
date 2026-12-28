@@ -16,7 +16,7 @@ import TaskRecovery from '@/components/agent/TaskRecovery.vue'
 import TaskTimeline from '@/components/agent/TaskTimeline.vue'
 import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
 import { stepSpanText } from '@/utils/taskStep'
-import { canDecide, executionSteps, needsWriteCheck, pendingDecision, reviewMessage, taskDetailError, taskDetailStatus, taskPhase, taskReport, taskStatusColor, taskStatusLabel } from './taskStatus'
+import { canReject, executionSteps, needsWriteCheck, pendingDecision, reviewMessage, taskDetailError, taskDetailStatus, taskPhase, taskReport, taskStatusColor, taskStatusLabel } from './taskStatus'
 
 const auth = useAuthStore()
 const canAccess = computed(() => auth.permissions.includes('agent:task'))
@@ -329,7 +329,7 @@ onBeforeUnmount(pause)
             @evidence="evidencePanel?.showEvidence()"
           />
           <a
-            v-if="pending && canDecide(pending.tool, auth.permissions)"
+            v-if="pending && canReject(pending.tool, auth.permissions)"
             class="confirm-link"
             :href="'/agent/console?taskId=' + encodeURIComponent(detailTask.id)"
           >前往工作台确认</a>

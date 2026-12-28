@@ -53,8 +53,13 @@ const failedAfterWrite = (detail: AgentTaskDetail) =>
 
 export const needsWriteCheck = (detail: AgentTaskDetail) => failedAfterWrite(detail) || unresolvedWrite(detail)
 
-export const canDecide = (tool: string, permissions: string[]) =>
-  writeActions.has(tool) && permissions.includes('agent:task') && permissions.includes(tool.replace('.', ':'))
+export const canReject = (tool: string, permissions: string[]) =>
+  writeActions.has(tool) && permissions.includes('agent:task')
+
+export const canApprove = (tool: string, permissions: string[]) =>
+  canReject(tool, permissions) && permissions.includes(tool.replace('.', ':'))
+
+export const canDecide = canApprove
 
 export function pendingDecision(detail: AgentTaskDetail) {
   const pending = detail.pendingConfirmation

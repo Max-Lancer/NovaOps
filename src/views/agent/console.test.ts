@@ -160,11 +160,29 @@ describe('AgentConsole', () => {
     const wrapper = await mountConsole('/agent/console?taskId=revoke')
     const approve = wrapper.get('.modal-stub').findAll('button').find(item => item.text() === '确认执行')!
     useAuthStore().user!.permissions = ['agent:task']
+    await flushPromises()
     await approve.trigger('click')
     await flushPromises()
-    expect(wrapper.find('.modal-stub').exists()).toBe(false)
-    expect(wrapper.text()).toContain('当前账号无权执行此操作')
+    expect(wrapper.find('.modal-stub').exists()).toBe(true)
+    expect(wrapper.text()).toContain('仍可拒绝')
     expect(confirmTaskApi).not.toHaveBeenCalled()
+    await wrapper.get('.modal-stub').findAll('button').find(item => item.text() === '拒绝')!.trigger('click')
+    await flushPromises()
+    expect(confirmTaskApi).toHaveBeenCalledWith('revoke', 'pending', false)
+  })
+
+  it('keeps a pending confirmation after approve fails with 403', async () => {
+    const task = { id: 'denied-approve', goal: '诊断', status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '' }
+    const waiting = {
+      task, steps: [], pendingConfirmation: { confirmationId: 'still-open', tool: 'ticket.comment', title: '备注' },
+    }
+    vi.mocked(getTaskApi).mockResolvedValue(waiting)
+    vi.mocked(confirmTaskApi).mockRejectedValueOnce(Object.assign(new Error('无权查看工单'), { code: 403 }))
+    const wrapper = await mountConsole('/agent/console?taskId=denied-approve')
+    await wrapper.get('.modal-stub').findAll('button').find(item => item.text() === '确认执行')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.modal-stub').exists()).toBe(true)
+    expect(wrapper.get('.modal-stub').text()).toContain('备注')
   })
 
   it('allows only one decision while submitting and hides the action on permission loss', async () => {
@@ -180,8 +198,8 @@ describe('AgentConsole', () => {
     expect(confirmTaskApi).toHaveBeenCalledTimes(1)
     useAuthStore().user!.permissions = ['agent:task']
     await flushPromises()
-    expect(wrapper.find('.modal-stub').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('查看待确认')
+    expect(wrapper.find('.modal-stub').exists()).toBe(true)
+    expect(wrapper.get('.modal-stub').findAll('button').find(item => item.text() === '确认执行')!.attributes('disabled')).toBeDefined()
     finish({ taskId: task.id, approved: true })
     await flushPromises()
     expect(confirmTaskApi).toHaveBeenCalledTimes(1)
