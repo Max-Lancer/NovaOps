@@ -16,6 +16,7 @@ import {
   saveRetrospectiveDraftApi,
   publishRetrospectiveApi,
   ticketActionApi,
+  uploadTicketAttachmentApi,
 } from '@/api/ticket'
 import type { TicketDetailDto, TicketListItemDto } from '@/types/ticket'
 import { useAuthStore } from '@/store/auth'
@@ -169,6 +170,32 @@ describe('ticket pages person contract', () => {
     expect(page.text()).not.toContain('AI 工单复盘')
     expect(page.text()).not.toContain('#tl-3')
     expect(ticketActionApi).not.toHaveBeenCalled()
+    page.unmount()
+  })
+
+  it('keeps an unsaved retrospective preview after the ticket updatedAt changes', async () => {
+    vi.mocked(previewTicketRetrospectiveApi).mockResolvedValueOnce(preview)
+    const page = await mountReview()
+    await page.findAll('button').find(item => item.text() === '生成预览')!.trigger('click')
+    await flushPromises()
+    expect(page.text()).toContain('交换机故障')
+    vi.mocked(getTicketDetailApi).mockResolvedValueOnce({
+      ...ticket, status: 'done', updatedAt: '2026-08-28T10:00:00Z',
+    })
+    vi.mocked(uploadTicketAttachmentApi).mockResolvedValueOnce(undefined as never)
+    const upload = page.findComponent({ name: 'AUpload' })
+    await upload.vm.$emit('custom-request')
+    const request = (upload.props('customRequest') || upload.props('custom-request')) as
+      ((options: { file: File; onSuccess?: () => void }) => Promise<void>) | undefined
+    if (request) {
+      await request({ file: new File(['note'], 'note.txt'), onSuccess: () => {} })
+    } else {
+      await (page.vm as unknown as { handleUpload: (options: { file: File }) => Promise<void> }).handleUpload({
+        file: new File(['note'], 'note.txt'),
+      })
+    }
+    await flushPromises()
+    expect(page.text()).toContain('交换机故障')
     page.unmount()
   })
 

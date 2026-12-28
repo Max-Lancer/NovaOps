@@ -406,7 +406,7 @@ onMounted(() => {
       <TicketRetrospective
         v-if="detail?.status === 'done' && detail.id === ticketId && authStore.user?.id &&
           !lacksPermission('ticket:view') && !lacksPermission('agent:task')"
-        :key="JSON.stringify([ticketId, authStore.user.id, detail.updatedAt])"
+        :key="JSON.stringify([ticketId, authStore.user.id])"
         :ticket-id="ticketId"
       />
       <a-card v-else class="panel-card" title="状态操作" :bordered="false">
