@@ -13,7 +13,8 @@
     "lint-staged": "lint-staged",
     "format": "prettier --write .",
     "prepare": "husky",
-    "commitlint": "commitlint --edit"
+    "commitlint": "commitlint --edit",
+    "test:e2e": "node --test --test-timeout=40000 tests/e2e/browser.mjs"
   },
   "lint-staged": {
     "*.{js,ts,vue,mjs,cjs}": [
@@ -53,6 +54,7 @@
     "husky": "^9.1.7",
     "jsdom": "^29.1.1",
     "lint-staged": "^16.3.1",
+    "playwright-core": "1.62.0",
     "prettier": "^3.8.1",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.56.1",

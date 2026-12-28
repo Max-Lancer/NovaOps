@@ -1,6 +1,6 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { defineComponent, nextTick } from 'vue'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useChatScroll } from './useChatScroll'
 
 enableAutoUnmount(afterEach)
@@ -63,6 +63,44 @@ describe('useChatScroll', () => {
       writable: true,
       value: originalResizeObserver,
     })
+  })
+
+  it('anchors consecutive upward scrolls to the visible row instead of the old bottom', async () => {
+    const { viewport, scrollApi } = await mountScroll()
+    const scrollToIndex = vi.fn()
+    scrollApi.bubbleListRef.value!.virtualizerRef = {
+      findItemIndex: offset => Math.floor(offset / 50),
+      getItemOffset: index => index * 50,
+      scrollToIndex,
+    }
+    for (const top of [590, 375, 240, 240, 600]) {
+      viewport.scrollTop = top
+      viewport.dispatchEvent(new Event('scroll'))
+    }
+    expect(scrollToIndex.mock.calls).toEqual([
+      [7, { align: 'start', offset: 25 }],
+      [4, { align: 'start', offset: 40 }],
+    ])
+    expect(scrollApi.following.value).toBe(true)
+  })
+
+  it('retargets the virtual list after the reader scrolls back down', async () => {
+    const { viewport, scrollApi } = await mountScroll()
+    const scrollToIndex = vi.fn()
+    scrollApi.bubbleListRef.value!.virtualizerRef = {
+      findItemIndex: offset => Math.floor(offset / 50),
+      getItemOffset: index => index * 50,
+      scrollToIndex,
+    }
+    viewport.scrollTop = 240
+    viewport.dispatchEvent(new Event('scroll'))
+    viewport.scrollTop = 360
+    viewport.dispatchEvent(new Event('scroll'))
+    expect(scrollToIndex.mock.calls).toEqual([
+      [4, { align: 'start', offset: 40 }],
+      [7, { align: 'start', offset: 10 }],
+    ])
+    expect(scrollApi.following.value).toBe(false)
   })
 
   it('keeps following while the reader stays near the bottom', async () => {
