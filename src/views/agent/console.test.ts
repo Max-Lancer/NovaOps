@@ -1,5 +1,7 @@
+import { outcomeCases } from './taskOutcome.fixtures'
 import { defineComponent } from 'vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { useAuthStore } from '@/store/auth'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -86,7 +88,12 @@ const mountConsole = async (path = '/agent/console') => {
     routes: [{ path: '/agent/console', name: 'AgentConsole', component: AgentConsole }],
   })
   await router.push(path)
-  const wrapper = mount(AgentConsole, { global: { plugins: [createPinia(), router], stubs } })
+  const pinia = createPinia()
+  useAuthStore(pinia).user = {
+    id: 'test', username: 'test', displayName: 'Test', roles: [],
+    permissions: ['agent:task', 'ticket:view', 'ticket:comment', 'ticket:assign'],
+  }
+  const wrapper = mount(AgentConsole, { global: { plugins: [pinia, router], stubs } })
   await flushPromises()
   return wrapper
 }
@@ -96,7 +103,88 @@ describe('AgentConsole', () => {
     streamScripts.length = 0
     confirmCalls.length = 0
     vi.clearAllMocks()
+    vi.mocked(getTaskApi).mockReset()
     vi.mocked(listTasksApi).mockResolvedValue([])
+  })
+
+  it.each(outcomeCases)('shows $label from the persisted detail', async ({ detail, message, report }) => {
+    vi.mocked(getTaskApi).mockResolvedValue(detail)
+    const wrapper = await mountConsole('/agent/console?taskId=example')
+    expect(wrapper.find('.modal-stub').exists()).toBe(false)
+    if (report) await vi.waitFor(() => expect(wrapper.get('.md-preview-component').text()).toContain('报告正文'))
+    else expect(wrapper.find('.task-report').exists()).toBe(false)
+    if (message === '报告校验失败') expect(wrapper.get('.recovery').text()).toContain('工单备注已写入')
+    expect(wrapper.get('.recovery').text()).toContain(message)
+    if (detail.task.status === 'DONE' && message !== '写入结果待核实') {
+      expect(wrapper.get('.recovery').text()).not.toContain('写入结果待核实')
+    }
+    if (detail.task.status === 'DONE' && message === '写入结果待核实') {
+      expect(wrapper.get('.recovery').text()).toContain('第 1 步 · 工单备注已写入')
+      expect(wrapper.findAll('button').find(b => b.text() === '启动任务')!.attributes('disabled')).toBeDefined()
+      await wrapper.findAll('button').find(b => b.text() === '新建任务')!.trigger('click')
+      expect(wrapper.get('textarea').element.value).toBe('')
+    }
+    if (detail.task.status === 'FAILED') {
+      const start = wrapper.findAll('button').find(button => button.text() === '启动任务')!
+      expect(start.attributes('disabled')).toBeDefined()
+      await start.trigger('click')
+      expect(wrapper.text()).toContain('任务未生成报告')
+    }
+    expect(wrapper.text()).not.toContain('private-data')
+    expect(createTaskApi).not.toHaveBeenCalled()
+    expect(confirmTaskApi).not.toHaveBeenCalled()
+  })
+
+  it('keeps a failed terminal recheck read-only and allows another check', async () => {
+    const task = { id: 'finished', status: 'DONE', goal: '核实', createdAt: '', updatedAt: '' }
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task, steps: [] })
+      .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ task, steps: [] })
+    const wrapper = await mountConsole('/agent/console?taskId=finished')
+    const recheck = wrapper.findAll('button').find(b => b.text() === '重新查询详情')!
+    await recheck.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('button').some(b => b.text() === '停止')).toBe(false)
+    expect(wrapper.text()).toContain('重新查询失败')
+    await recheck.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('重新查询失败')
+    expect(getTaskApi).toHaveBeenCalledTimes(3)
+    expect(cancelTaskApi).not.toHaveBeenCalled()
+  })
+
+  it('cannot submit a pending approval after the role loses comment permission', async () => {
+    const task = { id: 'revoke', goal: '写入备注', status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '' }
+    vi.mocked(getTaskApi).mockResolvedValue({
+      task, steps: [], pendingConfirmation: { confirmationId: 'pending', tool: 'ticket.comment', title: '备注' },
+    })
+    const wrapper = await mountConsole('/agent/console?taskId=revoke')
+    const approve = wrapper.get('.modal-stub').findAll('button').find(item => item.text() === '确认执行')!
+    useAuthStore().user!.permissions = ['agent:task']
+    await approve.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.modal-stub').exists()).toBe(false)
+    expect(wrapper.text()).toContain('当前账号无权执行此操作')
+    expect(confirmTaskApi).not.toHaveBeenCalled()
+  })
+
+  it('allows only one decision while submitting and hides the action on permission loss', async () => {
+    const task = { id: 'decision', goal: '核对', status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '' }
+    vi.mocked(getTaskApi).mockResolvedValue({
+      task, steps: [], pendingConfirmation: { confirmationId: 'one', tool: 'ticket.comment', title: '备注' },
+    })
+    let finish!: (value: Awaited<ReturnType<typeof confirmTaskApi>>) => void
+    vi.mocked(confirmTaskApi).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = await mountConsole('/agent/console?taskId=decision')
+    const button = wrapper.get('.modal-stub').findAll('button').find(item => item.text() === '确认执行')!
+    await Promise.all([button.trigger('click'), button.trigger('click')])
+    expect(confirmTaskApi).toHaveBeenCalledTimes(1)
+    useAuthStore().user!.permissions = ['agent:task']
+    await flushPromises()
+    expect(wrapper.find('.modal-stub').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('查看待确认')
+    finish({ taskId: task.id, approved: true })
+    await flushPromises()
+    expect(confirmTaskApi).toHaveBeenCalledTimes(1)
   })
 
   it('runs a task and renders plan, steps, durations and result', async () => {

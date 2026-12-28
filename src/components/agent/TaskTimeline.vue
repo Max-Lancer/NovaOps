@@ -42,6 +42,13 @@ const rows = computed(() => props.steps.map((step, index) => {
 }))
 
 // 回放只改变本地选中位置，不复用执行、重跑或确认逻辑。
+const failures = computed(() => rows.value.flatMap((row, index) => row.status === 'FAILED' ? [index] : []))
+function locateFailure() {
+  const index = failures.value.find(i => i > position.value) ?? failures.value[0]
+  if (index == null) return
+  replaying.value = false
+  seek(index)
+}
 const selected = ref<string>()
 const replaying = ref(false)
 const playing = ref(false)
@@ -87,6 +94,9 @@ onDeactivated(closeDetail)
       <span class="count" aria-live="polite">
         {{ replaying ? '只读回放' : '执行记录' }} · {{ current ? (position + 1) + ' / ' + rows.length : rows.length + ' 步' }}
       </span>
+      <button v-if="failures.length" type="button" class="locate" @click="locateFailure">
+        {{ failures.length > 1 && current?.status === 'FAILED' ? '下一处失败' : '定位失败步骤' }}
+      </button>
       <div v-if="available" class="actions">
         <button v-if="replaying" type="button" aria-label="上一步" :disabled="position <= 0" @click="seek(position - 1)">
           <LeftOutlined />

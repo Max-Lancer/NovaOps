@@ -1,8 +1,11 @@
+import { outcomeCases } from './taskOutcome.fixtures'
 import { defineComponent } from 'vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { useAuthStore } from '@/store/auth'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentTasks from './tasks.vue'
+import { advanceAuthSession } from '@/utils/request/token'
 import type * as agentTaskApi from '@/api/agentTask'
 
 enableAutoUnmount(afterEach)
@@ -55,7 +58,12 @@ const stubs = {
 }
 
 const mountTasks = async () => {
-  const wrapper = mount(AgentTasks, { global: { plugins: [createPinia()], stubs } })
+  const pinia = createPinia()
+  useAuthStore(pinia).user = {
+    id: 'test', username: 'test', displayName: 'Test', roles: [],
+    permissions: ['agent:task', 'ticket:view', 'ticket:comment', 'ticket:assign'],
+  }
+  const wrapper = mount(AgentTasks, { global: { plugins: [pinia], stubs } })
   await flushPromises()
   return wrapper
 }
@@ -93,6 +101,75 @@ describe('AgentTasks', () => {
     const { listTasksApi, getTaskAuditsApi } = await api()
     vi.mocked(listTasksApi).mockResolvedValue([doneTask, failedTask])
     vi.mocked(getTaskAuditsApi).mockResolvedValue([])
+  })
+
+  it.each(outcomeCases)('shows $label from the persisted detail', async ({ detail, message, report }) => {
+    const { listTasksApi, getTaskApi, createTaskApi, confirmTaskApi } = await api()
+    vi.mocked(listTasksApi).mockResolvedValue([detail.task])
+    vi.mocked(getTaskApi).mockResolvedValue(detail)
+    const wrapper = await mountTasks()
+    await wrapper.get('.task-item').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.confirm-link').exists()).toBe(false)
+    if (report) await vi.waitFor(() => expect(wrapper.get('.md-preview-component').text()).toContain('报告正文'))
+    else expect(wrapper.find('.task-report').exists()).toBe(false)
+    if (message === '报告校验失败') expect(wrapper.get('.recovery').text()).toContain('工单备注已写入')
+    expect(wrapper.get('.recovery').text()).toContain(message)
+    expect(wrapper.text()).not.toContain('private-data')
+    expect(createTaskApi).not.toHaveBeenCalled()
+    expect(confirmTaskApi).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the selected task and opens only authorized evidence without rerunning', async () => {
+    const { getTaskApi, getTaskEvidenceApi, createTaskApi, confirmTaskApi } = await api()
+    vi.mocked(getTaskApi).mockResolvedValue({ task: doneTask, steps: [] })
+    vi.mocked(getTaskEvidenceApi).mockResolvedValueOnce([{
+      id: 'e1', taskId: doneTask.id, seq: 1, toolName: 'ticket.detail',
+      observationJson: '{"id":"T-1","title":"工单一"}', confirmed: false,
+    }])
+    const wrapper = await mountTasks()
+    await wrapper.get('.task-item').trigger('click')
+    await flushPromises()
+    const button = (label: string) => wrapper.get('.recovery').findAll('button').find(b => b.text() === label)!
+    await button('重新查询详情').trigger('click')
+    await flushPromises()
+    expect(getTaskApi).toHaveBeenCalledTimes(2)
+    await button('查看原始证据').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.evidence-actions router-link-stub').attributes('to')).toBe('/ops/ticket/detail/T-1')
+    useAuthStore().user!.permissions = ['agent:task']
+    await flushPromises()
+    expect(wrapper.find('router-link-stub').exists()).toBe(false)
+    expect(createTaskApi).not.toHaveBeenCalled()
+    expect(confirmTaskApi).not.toHaveBeenCalled()
+  })
+
+  it('does not promise automatic retries after a terminal recheck fails', async () => {
+    const { getTaskApi } = await api()
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task: doneTask, steps: [] })
+      .mockRejectedValueOnce(new Error('offline'))
+    const wrapper = await mountTasks()
+    await wrapper.get('.task-item').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '重新查询详情')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('重新查询失败')
+    expect(wrapper.text()).not.toContain('正在重试')
+  })
+
+  it('ignores a rerun created in an earlier session', async () => {
+    const { createTaskApi, getTaskApi, streamTaskEvents } = await api()
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task: failedTask, steps: [] })
+    let complete!: (value: { taskId: string }) => void
+    vi.mocked(createTaskApi).mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    const wrapper = await mountTasks()
+    await wrapper.get('.task-rerun button').trigger('click')
+    await flushPromises()
+    expect(createTaskApi).toHaveBeenCalledTimes(1)
+    advanceAuthSession()
+    complete({ taskId: 'previous-session' })
+    await flushPromises()
+    expect(streamTaskEvents).not.toHaveBeenCalled()
   })
 
   it('lists tasks and filters by status', async () => {
@@ -265,8 +342,24 @@ describe('AgentTasks', () => {
     expect(wrapper.text()).not.toContain(doneTask.resultText)
   })
 
+  it('checks for a completed write before rerunning a failed task from the list', async () => {
+    const { getTaskApi, createTaskApi } = await api()
+    vi.mocked(getTaskApi).mockResolvedValue({
+      task: failedTask,
+      steps: [{ id: 'write', seq: 4, kind: 'tool', toolName: 'ticket.comment', status: 'DONE',
+        createdAt: null, observationJson: null, argsJson: null }],
+    })
+    const wrapper = await mountTasks()
+    await wrapper.get('.task-rerun button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.recovery').text()).toContain('工单备注已写入')
+    expect(wrapper.find('.task-rerun').exists()).toBe(false)
+    expect(createTaskApi).not.toHaveBeenCalled()
+  })
+
   it('reruns a failed task with the same goal and streams the new task', async () => {
-    const { createTaskApi } = await api()
+    const { createTaskApi, getTaskApi } = await api()
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task: failedTask, steps: [] })
     vi.mocked(createTaskApi).mockResolvedValue({ taskId: 'task-new' })
     streamScripts.push([
       ['plan', { steps: [{ seq: 1, tool: 'ticket.search', title: '检索工单' }] }],
@@ -296,7 +389,7 @@ describe('AgentTasks', () => {
     const { listTasksApi, getTaskApi, createTaskApi, streamTaskEvents } = await api()
     vi.mocked(listTasksApi).mockResolvedValueOnce([failedTask])
     vi.mocked(createTaskApi).mockResolvedValue({ taskId: 'task-new' })
-    vi.mocked(getTaskApi).mockResolvedValue({
+    vi.mocked(getTaskApi).mockResolvedValueOnce({ task: failedTask, steps: [] }).mockResolvedValue({
       task: {
         id: 'task-new', goal: failedTask.goal, status: 'AWAITING_CONFIRM', createdAt: '', updatedAt: '', eventVersion: 2,
       },
@@ -332,6 +425,7 @@ describe('AgentTasks', () => {
     vi.mocked(listTasksApi).mockResolvedValueOnce([running, failedTask])
     vi.mocked(getTaskApi)
       .mockResolvedValueOnce({ task: running, steps: [] })
+      .mockResolvedValueOnce({ task: failedTask, steps: [] })
       .mockResolvedValueOnce({
         task: { ...running, status: 'DONE', resultText: '任务 A 已完成', eventVersion: 4 },
         steps: [],
@@ -369,7 +463,7 @@ describe('AgentTasks', () => {
     const { listTasksApi, getTaskApi, createTaskApi, streamTaskEvents } = await api()
     vi.mocked(listTasksApi).mockResolvedValueOnce([running, failedTask, other])
     vi.mocked(getTaskApi).mockImplementation(async (id: string) => ({
-      task: id === 'task-c' ? other : running,
+      task: id === failedTask.id ? failedTask : id === 'task-c' ? other : running,
       steps: [],
     }))
     vi.mocked(streamTaskEvents).mockReturnValue(new Promise(() => {}))
@@ -426,7 +520,7 @@ describe('AgentTasks', () => {
       .mockResolvedValueOnce([failedTask, doneTask])
       .mockResolvedValue([waiting, failedTask, doneTask])
     vi.mocked(getTaskApi).mockImplementation(async (id: string) => ({
-      task: id === 'new' ? active : { ...doneTask, eventVersion: 7 },
+      task: id === failedTask.id ? failedTask : id === 'new' ? active : { ...doneTask, eventVersion: 7 },
       steps: [],
     }))
     vi.mocked(streamTaskEvents).mockReturnValueOnce(new Promise(() => {}))

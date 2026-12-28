@@ -89,20 +89,20 @@ const addAudit = (task: MockTask, tool: string, args: Record<string, unknown>, r
   })
 }
 
-const recordTool = (task: MockTask, tool: string, title: string, args: Record<string, unknown>, result: Record<string, unknown> | string, confirmed = false) => {
+const recordTool = (task: MockTask, tool: string, title: string, args: Record<string, unknown>, result: Record<string, unknown> | string, confirmed = false, status: 'DONE' | 'SKIPPED' = 'DONE') => {
   const at = Date.now()
   const seq = task.steps.length + 1
   const payload = typeof result === 'string' ? result : JSON.stringify(result)
   task.steps.push({
-    id: crypto.randomUUID(), seq, kind: 'tool', toolName: tool, status: 'DONE',
+    id: crypto.randomUUID(), seq, kind: 'tool', toolName: tool, status,
     argsJson: JSON.stringify(args), observationJson: JSON.stringify({ observation: payload, at }),
     createdAt: new Date(at).toISOString(),
   })
   addAudit(task, tool, args, typeof result === 'string' ? { message: result } : result,
     tool === 'ticket.comment', confirmed)
   transition(task, 'STEP', task.steps[task.steps.length - 1]?.id)
-  task.stream?.send('step', { seq, tool, title, status: 'DONE', observation: payload, at })
-  if (typeof result !== 'string') {
+  task.stream?.send('step', { seq, tool, title, status, observation: payload, at })
+  if (status === 'DONE' && typeof result !== 'string') {
     const evidence = { id: crypto.randomUUID(), taskId: task.record.id, seq, toolName: tool, observationJson: payload, confirmed }
     task.evidence.push(evidence)
     task.stream?.send('evidence', { id: evidence.id, tool, confirmed, at })
@@ -250,7 +250,7 @@ export const confirmMockTask = (task: MockTask, confirmationId: string, approved
     recordTool(task, 'ticket.comment', '添加工单备注', { ticketId, content }, { ticketId, commentId: comment.id }, true)
     finishTask(task, (task.diagnosisReport ? task.diagnosisReport + '\n\n' : '') + '已将确认的备注写入工单 ' + ticketId + '。')
   } else {
-    addAudit(task, 'ticket.comment', { ticketId }, { approved: false }, true, false)
+    recordTool(task, 'ticket.comment', '添加工单备注', { ticketId }, { approved: false }, false, 'SKIPPED')
     finishTask(task, (task.diagnosisReport ? task.diagnosisReport + '\n\n' : '') + '已拒绝为工单 ' + ticketId + ' 添加备注。')
   }
   return true

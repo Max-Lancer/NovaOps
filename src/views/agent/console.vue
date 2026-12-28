@@ -12,15 +12,18 @@ import {
   listTasksApi,
 } from '@/api/agentTask'
 import type { AgentTaskDto, AgentTaskStatsDto, AgentTaskDetail } from '@/api/agentTask'
+import { useAuthStore } from '@/store/auth'
 import { observeTask } from './taskSync'
 import TaskRecovery from '@/components/agent/TaskRecovery.vue'
 import TaskTimeline from '@/components/agent/TaskTimeline.vue'
 import TaskEvidencePanel from '@/components/agent/TaskEvidencePanel.vue'
 import type { TaskStepView } from '@/components/agent/TaskTimeline.vue'
-import { parseStepObservation, stepSpanText } from '@/utils/taskStep'
-import { reviewMessage, taskDetailStatus, taskPhase, taskStatusColor, taskStatusLabel } from './taskStatus'
+import { stepSpanText } from '@/utils/taskStep'
+import { canDecide, executionSteps, needsWriteCheck, pendingDecision, reviewMessage, taskDetailError, taskDetailStatus, taskPhase, taskReport, taskStatusColor, taskStatusLabel } from './taskStatus'
 import { getAuthSessionVersion } from '@/utils/request/token'
 
+const auth = useAuthStore()
+const canAccess = computed(() => auth.permissions.includes('agent:task'))
 const evidencePanel = ref<InstanceType<typeof TaskEvidencePanel> | null>(null)
 const Preview = defineAsyncComponent(() => import('@/components/markdown/MdPreviewAsync.vue'))
 const emit = defineEmits<{ pendingConfirmationChange: [pending: boolean] }>()
@@ -28,7 +31,7 @@ const route = useRoute()
 const router = useRouter()
 
 interface PlanStepView { seq: number; tool: string; title: string; why: string }
-interface ConfirmInfo { confirmationId: string; tool: string; title: string; preview: Record<string, unknown> }
+interface ConfirmInfo { session: number; confirmationId: string; tool: string; title: string; preview: Record<string, unknown> }
 interface TaskRun {
   controller: AbortController
   sessionVersion: number
@@ -96,9 +99,13 @@ const rememberTask = (id?: string) => {
 let mounted = true
 
 const canSubmit = computed(() =>
-  Boolean(diagnosisTicketId.value || goal.value.trim()) && !running.value && !confirmSubmitting.value && !needsReview.value && !pollingNotice.value,
+  canAccess.value && Boolean(diagnosisTicketId.value || goal.value.trim())
+    && !running.value && !confirmSubmitting.value && !needsReview.value && !pollingNotice.value
+    && !confirmInfo.value && snapshot.value?.task.status !== 'AWAITING_CONFIRM'
+    && !(snapshot.value && needsWriteCheck(snapshot.value)),
 )
-const confirmationOpen = computed(() => active.value && confirmVisible.value && Boolean(confirmInfo.value))
+const canConfirm = computed(() => confirmInfo.value && canDecide(confirmInfo.value.tool, auth.permissions))
+const confirmationOpen = computed(() => active.value && confirmVisible.value && Boolean(canConfirm.value))
 watch(() => Boolean(confirmInfo.value), (pending) => emit('pendingConfirmationChange', pending))
 
 const clearConfirmation = () => {
@@ -185,7 +192,9 @@ const handleEvent = (event: string, data: Record<string, unknown>) => {
     })
   }
   if (event === 'confirm_required') {
+    if (typeof data.confirmationId !== 'string' || !data.confirmationId.trim() || consumed.has(data.confirmationId)) return
     confirmInfo.value = {
+      session: getAuthSessionVersion(),
       confirmationId: String(data.confirmationId || ''),
       tool: String(data.tool || ''),
       title: String(data.title || data.tool || ''),
@@ -270,7 +279,7 @@ const run = async () => {
 
 const onConfirm = async (approved: boolean) => {
   const pending = confirmInfo.value
-  if (!active.value || !confirmVisible.value || !pending || confirmSubmitting.value) return
+  if (!confirmationOpen.value || !pending || !ownsSession(pending.session) || confirmSubmitting.value) return
   const id = taskId.value
   const sessionVersion = getAuthSessionVersion()
   const version = ticketVersion
@@ -284,6 +293,10 @@ const onConfirm = async (approved: boolean) => {
     if (taskId.value === id) await tracking?.refresh()
   } catch (caught) {
     if (isCurrent() && taskId.value === id) {
+      if ([401, 403, 404].includes(failureCode(caught) ?? 0)) {
+        consumed.add(pending.confirmationId)
+        if (confirmInfo.value === pending) clearConfirmation()
+      }
       message.error((caught as Error).message || '确认失败')
       await tracking?.refresh()
     }
@@ -357,11 +370,11 @@ const applySnapshot = (detail: AgentTaskDetail) => {
   }
   snapshot.value = detail
   taskId.value = id
-  result.value = detail.task.resultText || ''
+  result.value = taskReport(detail)
   const status = taskDetailStatus(detail)
   historyRunning.value = status === 'RUNNING'
   needsReview.value = status === 'NEEDS_REVIEW'
-  errorText.value = detail.pendingConfirmationError || detail.task.errorText || ''
+  errorText.value = taskDetailError(detail)
   if (detail.task.planJson) {
     try {
       const plan: unknown = JSON.parse(detail.task.planJson)
@@ -370,25 +383,12 @@ const applySnapshot = (detail: AgentTaskDetail) => {
   } else planSteps.value = []
   planAt.value = undefined
   resultAt.value = undefined
-  executed.value = detail.steps
-    .filter((step) => step.kind === 'tool' || step.kind === 'summary')
-    .map((step, index) => {
-      const parsed = parseStepObservation(step.observationJson)
-      return {
-        id: step.id,
-        revision: step.revision,
-        seq: step.seq ?? index + 1,
-        tool: step.toolName || '',
-        title: step.toolName || step.kind,
-        status: step.status,
-        observation: parsed.observation,
-        at: parsed.at,
-      }
-    })
-  const pending = status === 'AWAITING_CONFIRM' ? detail.pendingConfirmation : undefined
+  executed.value = executionSteps(detail)
+  const pending = pendingDecision(detail)
   if (!pending || consumed.has(pending.confirmationId)) clearConfirmation()
   else if (confirmInfo.value?.confirmationId !== pending.confirmationId) {
     confirmInfo.value = {
+      session: getAuthSessionVersion(),
       confirmationId: String(pending.confirmationId || ''),
       tool: String(pending.tool || ''),
       title: String(pending.title || pending.tool || ''),
@@ -542,6 +542,7 @@ watch([diagnosisTicketId, linkedTask, () => route.path], ([ticket, id, path], pr
 }, { immediate: true })
 
 const startNew = () => {
+  const clearGoal = snapshot.value && needsWriteCheck(snapshot.value)
   if (running.value || confirmSubmitting.value) return
   historyRequest++
   snapshot.value = undefined
@@ -549,7 +550,7 @@ const startNew = () => {
   void rememberTask()
   clearConfirmation()
   viewingHistory.value = false
-  if (needsReview.value || pollingNotice.value) goal.value = ''
+  if (needsReview.value || pollingNotice.value || clearGoal) goal.value = ''
   startedTaskId = ''
   pollingNotice.value = ''
   needsReview.value = false
@@ -573,7 +574,8 @@ onActivated(() => {
 })
 onDeactivated(() => {
   active.value = false
-  if (!running.value) stopHistoryPolling()
+  // 终态已释放 SSE 和轮询。保留其版本与只读重查入口，供缓存页面返回后使用。
+  if (!running.value && !tracking?.settled) stopHistoryPolling()
 })
 onBeforeUnmount(() => {
   mounted = false
@@ -619,8 +621,8 @@ onBeforeUnmount(() => {
               {{ running ? '执行中…' : diagnosisTicketId ? '开始诊断' : '启动任务' }}
             </a-button>
             <a-button v-if="running || pollingNotice || (viewingHistory && historyRunning)" :loading="Boolean(taskId && cancelling === taskId)" danger @click="onCancelTask">停止</a-button>
-            <a-button v-if="confirmInfo" @click="confirmVisible = true">查看待确认</a-button>
-            <a-button v-if="viewingHistory || needsReview" @click="startNew">新建任务</a-button>
+            <a-button v-if="canConfirm" @click="confirmVisible = true">查看待确认</a-button>
+            <a-button v-if="viewingHistory || needsReview || (snapshot && needsWriteCheck(snapshot))" @click="startNew">新建任务</a-button>
           </div>
         </a-card>
 
@@ -635,7 +637,13 @@ onBeforeUnmount(() => {
         />
         <a-alert v-else-if="errorText" type="error" show-icon :message="errorText" class="console-block" />
 
-        <TaskRecovery v-if="snapshot" :detail="snapshot" />
+        <a-alert v-if="confirmInfo && !canConfirm" type="warning" message="当前账号无权执行此操作。" />
+        <TaskRecovery
+          v-if="snapshot && canAccess"
+          :detail="snapshot"
+          :recheck="() => tracking?.recheck()"
+          @evidence="evidencePanel?.showEvidence()"
+        />
         <a-card v-if="stats" class="console-card" :bordered="false" title="任务统计">
           <div class="stat-cards">
             <div class="stat-card">
@@ -680,11 +688,11 @@ onBeforeUnmount(() => {
           />
         </a-card>
 
-        <a-card v-if="result" class="console-card" :bordered="false" title="任务报告">
+        <a-card v-if="result" class="task-report console-card" :bordered="false" title="任务报告">
           <div v-if="totalDuration" class="report-meta">{{ planAt != null && resultAt != null ? '总耗时' : '步骤跨度' }} {{ totalDuration }}</div>
           <Preview editor-id="agent-task-result" :model-value="result" />
         </a-card>
-        <TaskEvidencePanel v-if="taskId" :key="taskId" ref="evidencePanel" :task-id="taskId" />
+        <TaskEvidencePanel v-if="taskId && canAccess" :key="taskId" ref="evidencePanel" :task-id="taskId" />
       </div>
 
       <div class="console-side">

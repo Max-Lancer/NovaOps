@@ -14,6 +14,54 @@ describe('task snapshot reconciliation', () => {
   beforeEach(() => { vi.resetAllMocks(); vi.useFakeTimers() })
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
 
+  it('rechecks a terminal detail once, preserving version and disposal boundaries', async () => {
+    const callbacks = { snapshot: vi.fn(), done: vi.fn(), failed: vi.fn() }
+    vi.mocked(getTaskApi).mockResolvedValueOnce(detail(8, 'DONE')).mockResolvedValueOnce(detail(9, 'DONE'))
+    const observer = observeTask('job', callbacks)
+    await vi.advanceTimersByTimeAsync(0)
+    await Promise.all([observer.recheck(), observer.recheck()])
+    expect(callbacks.snapshot.mock.lastCall?.[0].task.eventVersion).toBe(9)
+    expect(streamTaskEvents).not.toHaveBeenCalled()
+    vi.mocked(getTaskApi).mockResolvedValueOnce(detail(7, 'AWAITING_CONFIRM'))
+    await observer.recheck()
+    expect(callbacks.snapshot).toHaveBeenCalledTimes(2)
+    vi.mocked(getTaskApi).mockRejectedValueOnce(new Error('offline'))
+    expect(await observer.recheck()).toBe(false)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(callbacks.failed).not.toHaveBeenCalled()
+    expect(getTaskApi).toHaveBeenCalledTimes(4)
+    observer.stop()
+    await observer.recheck()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(getTaskApi).toHaveBeenCalledTimes(4)
+  })
+
+  it('does not reopen a terminal task from a same-version pending snapshot', async () => {
+    const callbacks = { snapshot: vi.fn(), done: vi.fn(), failed: vi.fn() }
+    vi.mocked(getTaskApi).mockResolvedValueOnce(detail(8, 'DONE'))
+      .mockResolvedValueOnce(detail(8, 'AWAITING_CONFIRM'))
+    const observer = observeTask('job', callbacks)
+    await vi.advanceTimersByTimeAsync(0)
+    await observer.recheck()
+    expect(callbacks.snapshot).toHaveBeenCalledTimes(1)
+    expect(streamTaskEvents).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(getTaskApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops manual reads permanently after access is revoked', async () => {
+    const callbacks = { snapshot: vi.fn(), done: vi.fn(), failed: vi.fn() }
+    const denied = { response: { status: 403 } }
+    vi.mocked(getTaskApi).mockResolvedValueOnce(detail(8, 'DONE')).mockRejectedValueOnce(denied)
+    const observer = observeTask('job', callbacks)
+    await vi.advanceTimersByTimeAsync(0)
+    await observer.recheck()
+    await observer.recheck()
+    expect(callbacks.failed).toHaveBeenCalledWith(denied, true)
+    expect(getTaskApi).toHaveBeenCalledTimes(2)
+    expect(streamTaskEvents).not.toHaveBeenCalled()
+  })
+
   it('reconnects to a new instance, ignores old replay and deduplicates stable IDs', async () => {
     const callbacks = { snapshot: vi.fn(), done: vi.fn(), failed: vi.fn(), offline: vi.fn(), legacy: vi.fn() }
     const step = { id: 's2', seq: 2, kind: 'tool', status: 'DONE', toolName: 'kb.search',

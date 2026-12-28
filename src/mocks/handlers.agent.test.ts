@@ -218,10 +218,11 @@ describe('AI demo mock handlers', () => {
     expect(decision.code).toBe(0)
     const updated = await (await request('admin', path)).json()
     expect(updated.data.task.resultText).toContain('已拒绝')
+    expect(updated.data.steps.at(-1)).toMatchObject({ toolName: 'ticket.comment', status: 'SKIPPED' })
     expect(updated.data.pendingConfirmation).toBeUndefined()
     expect(updated.data.task.eventVersion).toBeGreaterThan(detail.data.task.eventVersion)
     expect(updated.data.timeline.map((item: { type: string }) => item.type)).toEqual(
-      ['QUEUED', 'RUNNING', 'STEP', 'AWAITING_CONFIRM', 'REJECTED', 'DONE'],
+      ['QUEUED', 'RUNNING', 'STEP', 'AWAITING_CONFIRM', 'REJECTED', 'STEP', 'DONE'],
     )
     expect(updated.data.timeline[2].stepId).toBe(updated.data.steps[0].id)
     expect(updated.data.task.recoveryCount).toBe(0)
