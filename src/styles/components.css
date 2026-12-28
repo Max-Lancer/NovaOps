@@ -1,0 +1,84 @@
+/*
+ * 全局组件覆盖层：把 antd 组件的默认外观收敛到 --nova-* 设计变量。
+ * 选择器统一带 body 前缀：特异性高于 antd 运行时注入的基础样式，
+ * 低于页面 scoped 样式（带 [data-v-*] 属性），因此页面已有的自定义皮肤不会被覆盖。
+ */
+
+body .ant-card {
+  border-radius: var(--nova-radius-lg);
+  background: var(--nova-surface);
+  box-shadow: var(--nova-shadow-sm);
+}
+
+body .ant-card.ant-card-bordered {
+  border: 1px solid var(--nova-border);
+}
+
+body .ant-card .ant-card-head {
+  border-bottom-color: var(--nova-border);
+  color: var(--nova-text);
+  font-weight: 600;
+}
+
+body .ant-card .ant-card-head-title {
+  font-size: var(--nova-font-md);
+}
+
+/* 表格：表头弱化、行悬浮用主色浅底 */
+body .ant-table {
+  background: transparent;
+  color: var(--nova-text);
+}
+
+body .ant-table-thead > tr > th {
+  background: var(--nova-fill);
+  color: var(--nova-text-secondary);
+  font-size: var(--nova-font-sm);
+  font-weight: 600;
+  border-bottom: 1px solid var(--nova-border);
+}
+
+body .ant-table-tbody > tr > td {
+  font-size: var(--nova-font-sm);
+  border-bottom: 1px solid var(--nova-border);
+}
+
+body .ant-table-tbody > tr:hover > td {
+  background: var(--nova-primary-soft);
+}
+
+/* 标签、按钮、输入 */
+body .ant-tag {
+  border-radius: var(--nova-radius-sm);
+  font-size: var(--nova-font-xs);
+  font-weight: 500;
+}
+
+body .ant-btn {
+  border-radius: var(--nova-radius-md);
+  font-weight: 500;
+}
+
+body .ant-input,
+body .ant-input-affix-wrapper,
+body .ant-input-number,
+body .ant-select-selector,
+body .ant-picker {
+  border-radius: var(--nova-radius-md);
+}
+
+body .ant-pagination-item,
+body .ant-pagination-prev button,
+body .ant-pagination-next button {
+  border-radius: var(--nova-radius-md);
+}
+
+/* 表单标签与空状态 */
+body .ant-form-item-label > label {
+  color: var(--nova-text-secondary);
+  font-size: var(--nova-font-sm);
+}
+
+body .ant-empty-description {
+  color: var(--nova-text-secondary);
+}

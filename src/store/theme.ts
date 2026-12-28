@@ -36,6 +36,7 @@ export const useThemeStore = defineStore('theme', {
       this.applyTheme()
     },
     initialize() {
+      this.dispose()
       mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
       this.systemDark = mediaQuery.matches
       mediaListener = (event) => {

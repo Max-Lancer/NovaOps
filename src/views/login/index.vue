@@ -83,11 +83,11 @@ const handleLogin = async () => {
 
 <style scoped>
 .login-page { display: grid; grid-template-columns: minmax(0, 2fr) minmax(360px, 1fr); min-height: 100vh; background: var(--nova-surface); }
-.brand-panel { position: relative; min-height: 100vh; overflow: hidden; color: #fff; background: #101b36 url('/login-hero.svg') center/cover no-repeat; }
+.brand-panel { position: relative; min-height: 100vh; overflow: hidden; color: var(--nova-on-primary); background: var(--nova-brand-deep) url('/login-hero.svg') center/cover no-repeat; }
 .brand-mask { position: absolute; inset: 0; background: linear-gradient(120deg, rgba(5,14,35,.92) 10%, rgba(10,39,79,.72) 52%, rgba(22,119,255,.28)); }
 .brand-content { position: absolute; z-index: 1; left: clamp(48px,8vw,128px); right: clamp(36px,8vw,120px); bottom: clamp(72px,13vh,150px); max-width: 780px; }
-.brand-badge, .eyebrow { color: #78b4ff; font-weight: 700; letter-spacing: .14em; font-size: 12px; }
-.brand-content h1 { margin: 22px 0; color: #fff; font-size: clamp(38px,4.5vw,68px); line-height: 1.16; letter-spacing: -.035em; }
+.brand-badge, .eyebrow { color: var(--nova-brand-accent); font-weight: 700; letter-spacing: .14em; font-size: var(--nova-font-xs); }
+.brand-content h1 { margin: 22px 0; color: var(--nova-on-primary); font-size: clamp(38px,4.5vw,68px); line-height: 1.16; letter-spacing: -.035em; }
 .brand-content p { max-width: 650px; color: rgba(255,255,255,.74); font-size: 18px; }
 .brand-metrics { display: flex; flex-wrap: wrap; gap: 28px; margin-top: 38px; color: rgba(255,255,255,.72); }
 .brand-metrics span { display: grid; gap: 3px; }.brand-metrics strong { color: #fff; font-size: 18px; }
@@ -95,7 +95,7 @@ const handleLogin = async () => {
 .mobile-brand { display: none; }.login-card { width: min(430px,100%); background: transparent; box-shadow: none; }
 .login-heading { margin-bottom: 20px; }.login-heading h2 { margin: 8px 0 5px; color: var(--nova-text); font-size: 30px; }.login-heading p { margin: 0; color: var(--nova-text-secondary); }
 .login-demo { margin-bottom: 20px; padding: 12px 14px; border: 1px solid var(--nova-border); border-radius: 10px; background: var(--nova-fill); color: var(--nova-text-secondary); font-size: 13px; line-height: 1.6; }
-.login-demo p { margin: 0; }.login-demo code { color: var(--nova-text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.login-demo p { margin: 0; }.login-demo code { color: var(--nova-text); font-family: var(--nova-font-mono); }
 .login-alert { margin-bottom: 20px; }.login-footer { margin-top: 16px; text-align: center; color: var(--nova-text-secondary); }.login-footer a { color: var(--nova-primary); }
 @media (max-width: 900px) { .login-page { grid-template-columns: 1fr; }.brand-panel { display: none; }.form-panel { min-height: 100vh; padding: 28px 20px; align-content: center; }.mobile-brand { display: block; margin-bottom: 16px; color: var(--nova-primary); font-size: 24px; font-weight: 800; } }
 </style>

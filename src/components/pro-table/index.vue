@@ -105,16 +105,6 @@ const handlePageSizeChange = (_current: number, pageSize: number) => {
   gap: 16px;
 }
 
-.pro-table-search-card {
-  border-radius: var(--nova-radius-md);
-  box-shadow: var(--nova-shadow-xs);
-}
-
-.pro-table-card {
-  border-radius: var(--nova-radius-md);
-  box-shadow: var(--nova-shadow-xs);
-}
-
 .pro-table-header {
   display: flex;
   justify-content: space-between;
@@ -127,7 +117,7 @@ const handlePageSizeChange = (_current: number, pageSize: number) => {
 .pro-table-title {
   display: flex;
   align-items: center;
-  font-size: 16px;
+  font-size: var(--nova-font-md);
   font-weight: 600;
   color: var(--nova-text);
 }
