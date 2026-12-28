@@ -149,7 +149,18 @@ mysql -uroot -p novaops < backend/sql/migration_ticket_due_date.sql
 mysql -uroot -p novaops < backend/sql/migration_ticket_messages.sql
 mysql -uroot -p novaops < backend/sql/migration_ticket_message_read.sql
 mysql -uroot -p novaops < backend/sql/migration_asset_inspection.sql
+mysql -uroot -p novaops < backend/sql/migration_ticket_retrospective.sql
 ```
+
+**工单复盘的升级与回退**
+
+新库使用 `novaops_init.sql`。已有库先备份，确认工单表和知识库表已存在，再执行上方可重复运行的 `migration_ticket_retrospective.sql`。该脚本增加 `biz_ticket_retrospective` 表，工单主键限制每张工单最多一份草稿，文档唯一约束用于追踪发布结果。升级后再启动新版服务，知识库替换接口也会校验这张表。已有库切勿重新执行初始化脚本。
+
+有 `ticket:view` 与 `agent:task` 权限的人员可核对已完成工单的处理备注、编辑并保存草稿。保存时版本冲突应先重新读取。审核发布另需 `ticket:approve`、`kb:view` 与 `kb:edit`。审核人可以审核自己编辑的草稿。发布前请确认三段正文适合共享，特别注意处理结果可能包含原始备注中的敏感信息。系统仅将已保存的正文写入共享知识库，来源记录保留在工单侧。
+
+发布后工单复盘只读，重复发布不会新建文档。知识库文档达到 `READY` 后可检索。若解析失败，在知识库重试同一文档。删除文档不会撤销审核记录，也不会使工单重新开放发布。系统不自动接管因进程中断而停留在 `PARSING` 或 `VECTORIZING` 的任务，需先检查解析进程、文件、向量和分块状态。
+
+回退前暂停复盘发布和知识库写入，等待解析任务结束，备份数据库和知识库文件。停止新版实例后再部署旧版，保留新增表及已发布的文档和向量。旧版无法校验已审核文档的替换限制，回退期间应继续暂停文档替换。
 
 **已有数据库在使用「系统详情」（运行概览、运行日志）之前，必须先执行 `backend/sql/migration_system_observe.sql`。** 未执行时，相关接口会因缺少 `system:observe` 权限以及 `sys_module_check`、`sys_access_log` 表而失败。该脚本可重复执行。全新库只导入 `novaops_init.sql` 即可，其中已包含同等表结构（模块检查时间 `checked_at` 为毫秒精度 `datetime(3)`）。Docker 的 MySQL 数据卷若在该功能加入之前已经初始化，`docker compose up` 不会改旧卷，同样需要手工执行这份迁移。撤回用 `backend/sql/rollback_system_observe.sql`。
 

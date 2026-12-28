@@ -26,6 +26,9 @@ import type {
   CreateTicketDto,
   TicketActionDto,
   TicketDetailDto,
+  TicketRetrospectiveDto,
+  RetrospectiveDraft,
+  RetrospectiveEdit,
   TicketListQueryDto,
   UpdateTicketDto,
 } from '@/types/ticket'
@@ -187,6 +190,83 @@ const useMockTaskSession = (
   const { permissions } = buildMenuData(session.username)
   if (!permissions.includes('agent:task')) return fail(403, '无权使用 Agent 工作台')
   return handler({ username: session.username, canComment: permissions.includes('ticket:comment'), permissions })
+}
+
+const drafts = new Map<string, { value: RetrospectiveDraft; title: string }>()
+
+function reviewSources(ticket: TicketDetailDto) {
+  const closed = ticket.timeline.filter(event => event.toStatus === 'done')
+  const end = closed[0]
+  if (closed.length !== 1 || !end || !['close', 'approve'].includes(end.action)) return []
+  const resetAt = ticket.timeline.reduce((time, item) =>
+    ['reject', 'transfer'].includes(item.action) && item.createdAt > time ? item.createdAt : time, '')
+  const review = ticket.timeline.filter(item => item.action === 'advance' &&
+    item.createdAt > resetAt && item.createdAt <= end.createdAt)
+  const cycle = end.fromStatus === 'review' && review.length === 1 ? [...review, end] : [end]
+  return cycle.flatMap(({ id, action, remark, createdAt }) =>
+    remark?.trim() ? [{ id, action, remark, createdAt }] : [])
+}
+
+async function handleReview(request: Request, id: string, action: 'load' | 'save' | 'publish' | 'preview') {
+  if (shouldPassthroughTicketBackend) return passthrough()
+  const session = getSession(request)
+  if (!session) return fail(401, 'token 无效')
+  const body = action === 'save' || action === 'publish' ? await request.json() as RetrospectiveEdit : null
+  const { permissions, userId } = ticketActor(session.username)
+  if (!permissions.includes('ticket:view') || !permissions.includes('agent:task')) return fail(403, '无权访问复盘')
+  const ticket = getTicketDetail(id)
+  if (!ticket) return fail(404, '工单不存在')
+  if (ticket.status !== 'done') return fail(409, '工单尚未完成')
+  const current = drafts.get(id)
+  const draft = current?.value
+  const sources = reviewSources(ticket)
+  const respond = (data: RetrospectiveDraft) => {
+    if (!permissions.includes('kb:view')) return ok({ ...data, documentId: null, documentStatus: null })
+    const document = mockDocuments.find(item => item.id === data.documentId)
+    return ok({ ...data, documentStatus: data.documentId ? document?.status ?? 'DELETED' : null })
+  }
+  if (action === 'load') return draft ? respond(draft) : ok(null)
+  if (action === 'preview') {
+    if (!sources.length) return fail(409, '缺少处理备注')
+    return ok<TicketRetrospectiveDto>({
+      ticketId: id, summary: ticket.title, resolution: sources.map(item => item.remark).join('\n'),
+      followUp: '模拟预览，请对照流转记录核实处理结果。', sources,
+    })
+  }
+  if (!body || !Number.isInteger(body.version)) return fail(400, '请提供版本号')
+  const now = new Date().toISOString()
+  if (action === 'save') {
+    if (draft?.status === 'PUBLISHED' || body.version !== (draft?.version ?? 0)) return fail(409, '草稿冲突')
+    if ([body.summary, body.resolution, body.followUp].some(text =>
+      typeof text !== 'string' || !text.trim() || text.length > 1000)) return fail(400, '正文不合法')
+    if (!Array.isArray(body.sourceIds) || !body.sourceIds.length) return fail(400, '缺少引用')
+    const selected = sources.filter(item => body.sourceIds.includes(item.id))
+    if (selected.length !== body.sourceIds.length) return fail(409, '引用无效')
+    const value: RetrospectiveDraft = {
+      ticketId: id, status: 'DRAFT', version: body.version + 1, updatedAt: now,
+      summary: body.summary.trim(), resolution: body.resolution.trim(), followUp: body.followUp.trim(), sources: selected,
+    }
+    drafts.set(id, { value, title: ticket.title })
+    return respond(value)
+  }
+  if (!['ticket:approve', 'kb:view', 'kb:edit'].every(code => permissions.includes(code))) {
+    return fail(403, '无权发布')
+  }
+  if (draft?.status === 'PUBLISHED' && [draft.version, draft.version - 1].includes(body.version)) return respond(draft)
+  if (!draft || draft.version !== body.version || current?.title !== ticket.title ||
+    draft.sources.some(source => !sources.some(item => JSON.stringify(item) === JSON.stringify(source)))) {
+    return fail(409, '请重新核对草稿')
+  }
+  const documentId = 'mock-review-' + crypto.randomUUID()
+  const content = [draft.summary, draft.resolution, draft.followUp].join('\n\n')
+  mockDocuments.unshift({
+    id: documentId, title: '工单复盘 · ' + documentId, fileName: '复盘.md', fileType: 'md',
+    fileSize: new TextEncoder().encode(content).length, status: 'READY', chunkCount: 1,
+    createdBy: userId, createdAt: now, updatedAt: now,
+  })
+  mockChunks[documentId] = [{ id: documentId + '-chunk', documentId, chunkIndex: 0, content, vectorId: documentId + '-vector' }]
+  Object.assign(draft, { status: 'PUBLISHED', documentId, version: draft.version + 1, updatedAt: now })
+  return respond(draft)
 }
 
 export const handlers = [
@@ -568,6 +648,51 @@ export const handlers = [
     }
     return ok<TicketDetailDto>(ticket)
   }),
+
+  http.get('/api/tickets/:id/similar', ({ request, params }) => {
+    if (shouldPassthroughTicketBackend) return passthrough()
+    const session = getSession(request)
+    if (!session) return fail(401, 'token 无效')
+    const { permissions } = ticketActor(session.username)
+    if (!['ticket:view', 'agent:task', 'kb:view'].every(code => permissions.includes(code))) {
+      return fail(403, '无权访问复盘')
+    }
+    const ticket = getTicketDetail(String(params.id))
+    if (!ticket) return fail(404, '工单不存在')
+    const parts = ticket.title.toLowerCase()
+      .replace(/工单|问题|故障|异常|处理|报修|无法|失败|请求|反馈/g, ' ')
+      .match(/[\p{Script=Han}]+|[a-z0-9]+/gu) ?? []
+    const words = new Set<string>()
+    for (const part of parts) {
+      if (/^[a-z0-9]/.test(part)) {
+        if (part.length > 1 && !/^(\d+|tenant|ticket|issue|error|problem)$/.test(part)) words.add(part)
+      } else {
+        for (let i = 1; i < part.length; i++) words.add(part.slice(i - 1, i + 1))
+      }
+    }
+    const candidates = [...drafts.values()].flatMap(({ value }) => {
+      const { ticketId, documentId, updatedAt, summary, resolution } = value
+      if (!documentId || ticketId === ticket.id ||
+        !mockDocuments.some(doc => doc.id === documentId && doc.status === 'READY')) return []
+      const other = getTicketDetail(ticketId)
+      if (other?.status !== 'done') return []
+      const matchedKeywords = [...words].slice(0, 12).filter(word => other.title.toLowerCase().includes(word))
+      return matchedKeywords.length ? [{ ticketId, documentId, summary, resolution, matchedKeywords, updatedAt }] : []
+    })
+    candidates.sort((a, b) => b.matchedKeywords.length - a.matchedKeywords.length ||
+      b.updatedAt.localeCompare(a.updatedAt) || a.ticketId.localeCompare(b.ticketId))
+    return ok(candidates.slice(0, 3).map(({ ticketId, documentId, summary, resolution, matchedKeywords }) =>
+      ({ ticketId, documentId, summary, resolution, matchedKeywords })))
+  }),
+
+  http.post('/api/tickets/:id/retrospective/preview', ({ request, params }) =>
+    handleReview(request, String(params.id), 'preview')),
+  http.get('/api/tickets/:id/retrospective/draft', ({ request, params }) =>
+    handleReview(request, String(params.id), 'load')),
+  http.put('/api/tickets/:id/retrospective/draft', ({ request, params }) =>
+    handleReview(request, String(params.id), 'save')),
+  http.post('/api/tickets/:id/retrospective/publish', ({ request, params }) =>
+    handleReview(request, String(params.id), 'publish')),
 
   http.post('/api/tickets', async ({ request }) => {
     if (shouldPassthroughTicketBackend) {

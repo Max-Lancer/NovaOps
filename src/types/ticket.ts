@@ -42,6 +42,38 @@ export interface TicketTimelineItemDto {
   createdAt: string
 }
 
+export interface TicketRetrospectiveDto {
+  ticketId: string
+  summary: string
+  resolution: string
+  followUp: string
+  sources: { id: string; action: string; remark: string; createdAt: string }[]
+}
+
+export interface SimilarTicket {
+  ticketId: string
+  documentId: string
+  summary: string
+  resolution: string
+  matchedKeywords: string[]
+}
+
+export interface RetrospectiveDraft extends TicketRetrospectiveDto {
+  version: number
+  status: 'DRAFT' | 'PUBLISHED'
+  documentId?: string | null
+  documentStatus?: import('./kb').KbDocumentStatus | 'DELETED' | null
+  updatedAt: string
+}
+
+export interface RetrospectiveEdit {
+  version: number
+  summary: string
+  resolution: string
+  followUp: string
+  sourceIds: string[]
+}
+
 export interface TicketListItemDto {
   id: string
   title: string

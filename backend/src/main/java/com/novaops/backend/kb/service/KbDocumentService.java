@@ -112,10 +112,17 @@ public class KbDocumentService {
     if (document.getStoragePath() == null || !Files.exists(Path.of(document.getStoragePath()))) {
       throw new BusinessException(410, "源文件已丢失，无法重试，请重新上传");
     }
-    mapper.updateStatus(id, "PARSING", 0, null);
-    KbDocumentRecord refreshed = requireDocument(id);
-    ingestion.process(refreshed);
-    return refreshed;
+    if (mapper.claimRetry(id) != 1) {
+      throw new BusinessException(409, "文档状态已变化，请刷新");
+    }
+    try {
+      KbDocumentRecord refreshed = requireDocument(id);
+      ingestion.process(refreshed);
+      return refreshed;
+    } catch (RuntimeException ex) {
+      mapper.updateStatus(id, "FAILED", 0, "解析任务提交失败，请重试");
+      throw new BusinessException(503, "解析任务提交失败，请重试");
+    }
   }
 
   /**
@@ -125,6 +132,9 @@ public class KbDocumentService {
   public KbDocumentRecord replace(CurrentSession session, String id, String title, MultipartFile file) {
     authService.requirePermission(session, "kb:edit");
     KbDocumentRecord document = requireDocument(id);
+    if (mapper.reviewedDocumentCount(id) > 0) {
+      throw new BusinessException(409, "已审核的复盘文档不可替换");
+    }
     String original = file.getOriginalFilename() == null ? document.getFileName() : file.getOriginalFilename();
     // 落盘会先做类型/大小/非空校验：校验失败时数据库不动，旧文档原样保留
     KbFileStorage.StoredFile stored = storage.save(id, file);

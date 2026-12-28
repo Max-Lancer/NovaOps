@@ -7,6 +7,10 @@ import type {
   TicketAttachmentDto,
   TicketCommentDto,
   TicketDetailDto,
+  TicketRetrospectiveDto,
+  RetrospectiveDraft,
+  RetrospectiveEdit,
+  SimilarTicket,
   TicketListItemDto,
   ReportedTicketDto,
   TicketListQueryDto,
@@ -34,6 +38,25 @@ export const getReportedTicketApi = (id: string) =>
 export const getTicketDetailApi = (id: string) => {
   return request.get<TicketDetailDto>(`/tickets/${id}`)
 }
+
+export const getSimilarTicketsApi = (id: string, signal: AbortSignal) =>
+  request.get<SimilarTicket[]>(`/tickets/${encodeURIComponent(id)}/similar`, { signal, skipErrorToast: true })
+
+const reviewUrl = (id: string) => `/tickets/${encodeURIComponent(id)}/retrospective`
+
+export const getRetrospectiveDraftApi = (id: string, signal: AbortSignal) =>
+  request.get<RetrospectiveDraft | null>(`${reviewUrl(id)}/draft`, { signal, skipErrorToast: true })
+
+export const saveRetrospectiveDraftApi = (id: string, body: RetrospectiveEdit, signal: AbortSignal) =>
+  request.put<RetrospectiveDraft>(`${reviewUrl(id)}/draft`, body, { signal, skipErrorToast: true })
+
+export const publishRetrospectiveApi = (id: string, version: number, signal: AbortSignal) =>
+  request.post<RetrospectiveDraft>(`${reviewUrl(id)}/publish`, { version }, { signal, skipErrorToast: true })
+
+export const previewTicketRetrospectiveApi = (id: string, signal: AbortSignal) =>
+  request.post<TicketRetrospectiveDto>(`/tickets/${encodeURIComponent(id)}/retrospective/preview`, undefined, {
+    signal, timeout: 300000, skipErrorToast: true,
+  })
 
 export const createTicketApi = (payload: CreateTicketDto) => {
   return request.post<TicketDetailDto, CreateTicketDto>('/tickets', payload)
